@@ -2,33 +2,32 @@ package com.shahin.notepad;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlarmManager;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
-import android.app.PendingIntent;
-import android.app.TimePickerDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -41,1402 +40,1105 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Shahin Notes v1 — AI Purple Liquid Glass design (Design 3) with the
- * full notepad toolset of Design 4 plus researched extras:
- * templates, daily journal, archive/trash, reminders, backup export,
- * voice notes, photo attach, PIN lock and Gemini AI tools.
+ * Shahin Notepad v2 — clean Mint Liquid Glass design.
+ * Only the important things: notes, search, filters, checklist, photo,
+ * pin/important, trash, share, and AI voice typing for long notes.
  */
-public final class MainActivity extends Activity {
-    private static final int REQ_IMAGE = 41, REQ_CAMERA = 42, REQ_EXPORT = 43;
-    private static final int REQ_RECORD = 51, REQ_NOTIF = 52;
+public class MainActivity extends Activity {
+
+    // palette (Design 1: pale mint glass, yellow accent, deep teal text)
+    static final int INK = 0xFF173B2E;
+    static final int INK_SOFT = 0xFF4A6B5E;
+    static final int YELLOW = 0xFFFFE873;
+    static final int TEAL = 0xFF1E7A5A;
+    static final int DARK_PILL = 0xE61C2B26;
+    static final int[] CARD_COLORS = {
+            0xB3DFF2E4, 0xB3FFF6D8, 0xB3E4E0FA, 0xB3FCE3EC,
+            0xB3DCEFFB, 0xB3FFE8D6, 0xB3E8F6DF, 0xB3F3E8FD};
 
     private Store store;
-    private String screen = "home";
-    private String filterCat = "All";
+    private FrameLayout root;
+    private String filter = "All Notes";
     private String query = "";
-    private boolean unlockedSession = false;
+
+    // editor state
     private Store.Note editing;
-    private EditText edTitle, edBody, edTags, edLink;
-    private TextView edMeta;
+    private EditText titleEt, bodyEt;
     private LinearLayout checklistBox;
+    private ImageView photoView;
+
+    // voice state
     private MediaRecorder recorder;
-    private File recordingFile;
-    private MediaPlayer player;
-    private boolean recording = false;
-    private Store.Note pendingVoiceNote;
+    private final List<File> segments = new ArrayList<>();
+    private File currentSegment;
+    private long recordStart, segmentStart;
+    private boolean recording;
+    private TextView voiceTimer;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private static final long SEGMENT_MS = 4 * 60 * 1000L; // rotate every 4 min for long dictation
 
-    // ------------------------------------------------------------- helpers
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private static final int REQ_GALLERY = 11, REQ_CAMERA = 12, REQ_MIC = 13;
 
-    private int accent() {
-        switch (Prefs.get(this).getString(Prefs.ACCENT, "purple")) {
-            case "blue": return Color.parseColor("#38BDF8");
-            case "mint": return Color.parseColor("#34D399");
-            case "orange": return Color.parseColor("#FB923C");
-            case "pink": return Color.parseColor("#F472B6");
-            default: return Color.parseColor("#A855F7");
-        }
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        store = Store.get(this);
+        seedIfEmpty();
+        root = new FrameLayout(this);
+        root.addView(new BgView(this), match());
+        setContentView(root);
+        showHome();
     }
 
-    private int accentDeep() {
-        switch (Prefs.get(this).getString(Prefs.ACCENT, "purple")) {
-            case "blue": return Color.parseColor("#0B2A4A");
-            case "mint": return Color.parseColor("#06392B");
-            case "orange": return Color.parseColor("#4A2408");
-            case "pink": return Color.parseColor("#4A1030");
-            default: return Color.parseColor("#2A1160");
-        }
+    // ------------------------------------------------------------ helpers
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    FrameLayout.LayoutParams match() {
+        return new FrameLayout.LayoutParams(-1, -1);
+    }
+    LinearLayout.LayoutParams lp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
+    LinearLayout.LayoutParams lpM(int w, int h, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.setMargins(dp(l), dp(t), dp(r), dp(b));
+        return p;
     }
 
-    private GradientDrawable glass(int fillAlpha, float radiusDp) {
+    GradientDrawable glass(int fill, float radius) {
         GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(radiusDp));
-        g.setColor(Color.argb(fillAlpha, 255, 255, 255));
-        g.setStroke(dp(1), Color.argb(70, 255, 255, 255));
+        g.setColor(fill);
+        g.setCornerRadius(dp(radius));
+        g.setStroke(dp(1), 0x99FFFFFF);
         return g;
     }
 
-    private GradientDrawable solid(int color, float radiusDp) {
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(radiusDp));
-        g.setColor(color);
-        return g;
-    }
-
-    private LinearLayout rootLayout() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.parseColor("#3B1D8F"), accentDeep(),
-                        Color.parseColor("#160B33"), Color.parseColor("#0D0620")});
-        root.setBackground(bg);
-        root.setPadding(dp(18), dp(16), dp(18), dp(14));
-        return root;
-    }
-
-    private ScrollView scroll(View child) {
-        ScrollView s = new ScrollView(this);
-        s.setFillViewport(true);
-        s.addView(child, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return s;
-    }
-
-    private TextView text(String s, float size, int color, boolean bold) {
+    TextView text(String s, float size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setLineSpacing(dp(2), 1.05f);
+        t.setLineSpacing(0, 1.15f);
         return t;
     }
 
-    private LinearLayout.LayoutParams lp(int w, int h, int top, int bottom) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
-        p.topMargin = dp(top); p.bottomMargin = dp(bottom);
-        return p;
+    /** Round glass icon button with a clean drawn icon. */
+    FrameLayout iconBtn(String icon, int iconColor, int bg, int sizeDp, View.OnClickListener click) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(glass(bg, sizeDp / 2f));
+        f.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        IconView iv = new IconView(this, icon, iconColor);
+        int pad = dp(sizeDp * 0.26f);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -1);
+        p.setMargins(pad, pad, pad, pad);
+        f.addView(iv, p);
+        f.setOnClickListener(click);
+        f.setClickable(true);
+        return f;
     }
 
-    private Button bigButton(String label, boolean primary) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(17);
-        b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.setMinHeight(dp(58));
-        b.setPadding(dp(16), dp(12), dp(16), dp(12));
-        b.setBackground(primary ? solid(accent(), 20) : glass(38, 20));
-        return b;
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    void setScreen(View content) {
+        while (root.getChildCount() > 1) root.removeViewAt(1);
+        root.addView(content, match());
     }
 
-    private Button chip(String label, boolean selected) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(15);
-        b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.setMinHeight(dp(48));
-        b.setPadding(dp(18), dp(8), dp(18), dp(8));
-        b.setBackground(selected ? solid(accent(), 24) : glass(30, 24));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.rightMargin = dp(8);
-        b.setLayoutParams(p);
-        return b;
+    String dateStr(long ms) {
+        return new SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(new Date(ms));
     }
 
-    private EditText input(String hint, String value, boolean multi) {
-        EditText e = new EditText(this);
-        e.setHint(hint);
-        e.setText(value == null ? "" : value);
-        e.setHintTextColor(Color.argb(150, 255, 255, 255));
-        e.setTextColor(Color.WHITE);
-        e.setTextSize(17);
-        e.setPadding(dp(16), dp(14), dp(16), dp(14));
-        e.setBackground(glass(30, 18));
-        if (multi) {
-            e.setGravity(Gravity.TOP | Gravity.START);
-            e.setMinLines(8);
-        } else {
-            e.setSingleLine(true);
-        }
-        return e;
-    }
-
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
-
-    private String fmtDate(long t) {
-        if (t == 0) return "";
-        long diff = System.currentTimeMillis() - t;
-        if (diff < 60_000) return "just now";
-        if (diff < 3_600_000) return (diff / 60_000) + "m ago";
-        if (diff < 86_400_000) return (diff / 3_600_000) + "h ago";
-        return new SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH).format(new Date(t));
-    }
-
-    // ------------------------------------------------------------- lifecycle
-    @Override protected void onCreate(Bundle saved) {
-        super.onCreate(saved);
-        store = Store.get(this);
-        seedIfNeeded();
-        long openId = getIntent() == null ? 0 : getIntent().getLongExtra("open_note", 0);
-        if (Prefs.pinEnabled(this) && !unlockedSession) {
-            showLock(openId);
-        } else if (!Prefs.get(this).getBoolean(Prefs.ONBOARDED, false)) {
-            showOnboarding();
-        } else if (openId > 0 && store.byId(openId) != null) {
-            openEditor(store.byId(openId));
-        } else {
-            showHome();
-        }
-    }
-
-    @Override protected void onPause() {
-        super.onPause();
-        if ("editor".equals(screen) && editing != null && edTitle != null) saveEditor(false);
-    }
-
-    @Override public void onBackPressed() {
-        if ("editor".equals(screen)) { saveEditor(false); showHome(); }
-        else if (!"home".equals(screen)) showHome();
-        else super.onBackPressed();
-    }
-
-    private void seedIfNeeded() {
-        if (Prefs.seeded(this)) return;
+    // ------------------------------------------------------------ seed
+    void seedIfEmpty() {
+        if (Prefs.seeded(this) || store.countAll() > 0) { Prefs.setSeeded(this); return; }
+        addSeed("Shopping List", "- [x] Vegetables\n- [ ] Fruits\n- [ ] Grocery\n- [ ] Milk", false, true);
+        addSeed("Thought of the day",
+                "Embrace the moment and let your spirit soar.\n\nEvery day is a fresh start — embrace it with hope and courage.", true, false);
+        addSeed("Voice Note",
+                "Mic button-e chap diye lomba note bolun, AI sundor Bangla lekha baniye dibe.", false, false);
+        addSeed("My Ideas", "- Notepad app\n- Keyboard app\n- Portfolio website", false, false);
+        addSeed("Welcome to Shahin Notepad",
+                "Shudhu dorkari jinish: note, checklist, photo, pin, important ar AI voice typing.\n\nNiche + diye notun note, mic diye voice note.", true, false);
         Prefs.setSeeded(this);
-        long now = System.currentTimeMillis();
-        Object[][] seeds = {
-                {"Project Alpha Ideas", "Review the plan and update everything before the meeting.\n\nAction Items\n☐ Email the team about the update\n☑ Draft the first version\n☐ Schedule follow-up", "Work", "important,project", true, false},
-                {"Grocery List", "☐ Milk\n☐ Eggs\n☐ Sourdough bread\n☐ Rice\n☐ Tea", "Personal", "shopping", false, false},
-                {"Meeting Notes", "Discuss the new design feedback.\n\n☐ Send summary to everyone\n☐ Book next meeting", "Work", "meeting", true, false},
-                {"Travel Journal ✈️", "Places I want to visit and memories from trips will live here.", "Travel", "travel", false, true},
-                {"Class Summary 📚", "Use the AI button in the editor to summarise any class note in one tap.", "Education", "study,ai", false, false},
-                {"আমার প্রথম নোট", "এটা তোমার personal notepad। বাংলায় লিখতে পারো, voice দিয়েও note বানাতে পারো। AI দিয়ে summary, rewrite আর Bangla↔English translation-ও হবে।", "Personal", "bangla,welcome", false, true},
-        };
-        for (int i = 0; i < seeds.length; i++) {
-            Store.Note n = new Store.Note();
-            n.title = (String) seeds[i][0];
-            n.body = (String) seeds[i][1];
-            n.category = (String) seeds[i][2];
-            n.tags = (String) seeds[i][3];
-            n.pinned = (Boolean) seeds[i][4];
-            n.favourite = (Boolean) seeds[i][5];
-            n.created = now - (seeds.length - i) * 3_600_000L;
-            store.insert(n);
-        }
     }
 
-    // ------------------------------------------------------------- lock
-    private void showLock(long openId) {
-        screen = "lock";
-        LinearLayout root = rootLayout();
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(text("🔐", 54, Color.WHITE, false), lp(-2, -2, 70, 6));
-        root.addView(text("Shahin Notes locked", 26, Color.WHITE, true), lp(-2, -2, 0, 4));
-        root.addView(text("PIN দিয়ে unlock করো", 16, Color.argb(190, 255, 255, 255), false),
-                lp(-2, -2, 0, 22));
-        EditText pin = input("PIN", "", false);
-        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        pin.setGravity(Gravity.CENTER);
-        root.addView(pin, lp(-1, -2, 0, 14));
-        Button unlock = bigButton("Unlock", true);
-        unlock.setOnClickListener(v -> {
-            if (Prefs.checkPin(this, pin.getText().toString().trim())) {
-                unlockedSession = true;
-                if (openId > 0 && store.byId(openId) != null) openEditor(store.byId(openId));
-                else if (!Prefs.get(this).getBoolean(Prefs.ONBOARDED, false)) showOnboarding();
-                else showHome();
-            } else toast("ভুল PIN। আবার চেষ্টা করো।");
-        });
-        root.addView(unlock, lp(-1, -2, 0, 0));
-        setContentView(scroll(root));
+    void addSeed(String title, String body, boolean fav, boolean pinned) {
+        Store.Note n = new Store.Note();
+        n.title = title; n.body = body; n.favourite = fav; n.pinned = pinned;
+        store.insert(n);
     }
 
-    private void askPin(String title, Runnable onOk) {
-        if (!Prefs.pinEnabled(this)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("PIN set করা নেই")
-                    .setMessage("Locked note খুলতে আগে Settings থেকে PIN set করো।")
-                    .setPositiveButton("Settings", (d, w) -> showSettings())
-                    .setNegativeButton("Cancel", null).show();
-            return;
-        }
-        EditText pin = input("PIN", "", false);
-        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this)
-                .setTitle(title).setView(pin)
-                .setPositiveButton("Unlock", (d, w) -> {
-                    if (Prefs.checkPin(this, pin.getText().toString().trim())) onOk.run();
-                    else toast("ভুল PIN।");
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    // ------------------------------------------------------------- onboarding
-    private void showOnboarding() {
-        screen = "onboard";
-        LinearLayout root = rootLayout();
-        root.addView(text("✨  " + Gemini.model(this), 14, Color.WHITE, true), lp(-2, -2, 6, 18));
-        String[][] roles = {
-                {"🎓", "Student", "Class notes, summaries, study plans"},
-                {"💼", "Worker", "Meetings, tasks, project notes"},
-                {"💻", "Freelancer", "Clients, ideas, invoices, plans"},
-                {"🔍", "Other", "Personal notes for everything"},
-        };
-        String current = Prefs.get(this).getString(Prefs.ROLE, "");
-        for (int i = 0; i < roles.length; i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int j = i; j < Math.min(i + 2, roles.length); j++) {
-                String[] r = roles[j];
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(16), dp(16), dp(16), dp(16));
-                card.setBackground(r[1].equals(current) ? solid(accent(), 26) : glass(42, 26));
-                card.addView(text(r[0], 42, Color.WHITE, false));
-                card.addView(text(r[1], 20, Color.WHITE, true), lp(-2, -2, 8, 2));
-                card.addView(text(r[2], 13, Color.argb(200, 255, 255, 255), false));
-                card.setOnClickListener(v -> {
-                    Prefs.get(this).edit().putString(Prefs.ROLE, r[1]).apply();
-                    showOnboarding();
-                });
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(168), 1);
-                p.rightMargin = dp(j == i ? 10 : 0);
-                p.bottomMargin = dp(12);
-                row.addView(card, p);
-            }
-            root.addView(row);
-        }
-        root.addView(text("Choose Your\nSmart Role", 38, Color.WHITE, true), lp(-2, -2, 14, 6));
-        root.addView(text("Choose your style so AI smartly personalizes notes to match your workflow.",
-                16, Color.argb(200, 255, 255, 255), false), lp(-2, -2, 0, 20));
-        Button next = bigButton("Start  →", true);
-        next.setOnClickListener(v -> {
-            Prefs.get(this).edit().putBoolean(Prefs.ONBOARDED, true).apply();
-            if (Prefs.get(this).getString(Prefs.ROLE, "").isEmpty())
-                Prefs.get(this).edit().putString(Prefs.ROLE, "Other").apply();
-            showHome();
-        });
-        root.addView(next, lp(-1, -2, 0, 8));
-        Button skip = bigButton("Skip", false);
-        skip.setOnClickListener(v -> {
-            Prefs.get(this).edit().putBoolean(Prefs.ONBOARDED, true).apply();
-            showHome();
-        });
-        root.addView(skip, lp(-1, -2, 0, 0));
-        setContentView(scroll(root));
-    }
-
-    // ------------------------------------------------------------- home
-    private LinearLayout topBar(String pill) {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView p = text("✨  " + pill, 14, Color.WHITE, true);
-        p.setPadding(dp(16), dp(10), dp(16), dp(10));
-        p.setBackground(glass(38, 24));
-        bar.addView(p);
-        View sp = new View(this);
-        bar.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
-        Button settings = chip("⚙️", false);
-        settings.setOnClickListener(v -> showSettings());
-        bar.addView(settings);
-        TextView avatar = text("S", 18, Color.WHITE, true);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(solid(accent(), 24));
-        bar.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        return bar;
-    }
-
-    private void showHome() {
-        screen = "home";
+    // ------------------------------------------------------------ home
+    void showHome() {
         editing = null;
-        LinearLayout root = rootLayout();
-        root.addView(topBar(Gemini.model(this)), lp(-1, -2, 0, 16));
-        String role = Prefs.get(this).getString(Prefs.ROLE, "Other");
-        root.addView(text("Hey, smarter\nnotes start with AI", 34, Color.WHITE, true), lp(-2, -2, 0, 4));
-        root.addView(text(role + " workspace  •  " + store.notes(0, null).size() + " notes",
-                15, Color.argb(190, 255, 255, 255), false), lp(-2, -2, 0, 16));
+        FrameLayout screen = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(18), dp(20), 0);
 
-        LinearLayout searchRow = new LinearLayout(this);
-        searchRow.setOrientation(LinearLayout.HORIZONTAL);
-        EditText search = input("🔍  Search notes, tags…", query, false);
-        searchRow.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
-        Button go = chip("Search", true);
-        go.setOnClickListener(v -> { query = search.getText().toString().trim(); showHome(); });
-        searchRow.addView(go);
-        root.addView(searchRow, lp(-1, -2, 0, 12));
-
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        List<String> cats = new ArrayList<>();
-        cats.add("All"); cats.add("⭐ Favourites"); cats.addAll(store.categories());
-        for (String c : cats) {
-            Button ch = chip(c, c.equals(filterCat));
-            ch.setOnClickListener(v -> { filterCat = c; showHome(); });
-            chips.addView(ch);
-        }
-        hs.addView(chips);
-        root.addView(hs, lp(-1, -2, 0, 18));
-
-        root.addView(sectionTitle("AI Note Agent", "Templates →", v -> showTemplates()));
-        LinearLayout agentRow = new LinearLayout(this);
-        agentRow.setOrientation(LinearLayout.HORIZONTAL);
-        agentRow.addView(agentCard("✈️", "Travel Journal", "Trip plans &\nmemories",
-                () -> newFromTemplate("Travel Journal", "Travel",
-                        "📍 Place:\n📅 Date:\n\nPlan:\n☐ \n\nMemories:\n")), agentLp(true));
-        agentRow.addView(agentCard("📚", "Class Summary", "AI summary\nready notes",
-                () -> newFromTemplate("Class Summary", "Education",
-                        "Topic:\n\nKey points:\n- \n\nQuestions:\n- \n\n(AI button দিয়ে summary করো)")), agentLp(false));
-        root.addView(agentRow, lp(-1, -2, 0, 6));
-        LinearLayout agentRow2 = new LinearLayout(this);
-        agentRow2.setOrientation(LinearLayout.HORIZONTAL);
-        agentRow2.addView(agentCard("🤝", "Meeting Notes", "Agenda, decisions\naction items",
-                () -> newFromTemplate("Meeting Notes", "Work",
-                        "Agenda:\n- \n\nDecisions:\n- \n\nAction Items\n☐ \n☐ ")), agentLp(true));
-        agentRow2.addView(agentCard("🌙", "Daily Journal", "Today's thoughts\n& gratitude",
-                () -> newFromTemplate("Journal — " + new SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(new Date()),
-                        "Personal", "আজ কেমন গেল:\n\nশিখলাম:\n\nকালকের plan:\n☐ ")), agentLp(false));
-        root.addView(agentRow2, lp(-1, -2, 0, 18));
-
-        root.addView(sectionTitle("Knowledge Hub", "Categories →", v -> showCategories()));
-        List<Store.Note> notes = filteredNotes();
-        if (notes.isEmpty()) {
-            root.addView(text("কোনো note পাওয়া যায়নি। নিচের ✏️ button দিয়ে নতুন note বানাও।",
-                    16, Color.argb(200, 255, 255, 255), false), lp(-2, -2, 10, 10));
-        }
-        for (Store.Note n : notes) root.addView(noteCard(n));
-
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setGravity(Gravity.CENTER);
-        nav.setPadding(dp(8), dp(8), dp(8), dp(8));
-        nav.setBackground(glass(46, 30));
-        nav.addView(navBtn("🎙️\nVoice", v -> startVoiceNote()));
-        nav.addView(navBtn("✏️\nNew Note", v -> openEditor(new Store.Note())));
-        nav.addView(navBtn("📷\nPhoto", v -> pickPhotoForNewNote()));
-        nav.addView(navBtn("🗂️\nCategories", v -> showCategories()));
-        root.addView(nav, lp(-1, -2, 16, 0));
-        setContentView(scroll(root));
-    }
-
-    private LinearLayout.LayoutParams agentLp(boolean first) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(132), 1);
-        if (first) p.rightMargin = dp(10);
-        return p;
-    }
-
-    private LinearLayout agentCard(String icon, String title, String sub, Runnable action) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(glass(52, 26));
-        card.addView(text(icon + "  " + title, 17, Color.WHITE, true));
-        card.addView(text(sub, 14, Color.argb(205, 255, 255, 255), false), lp(-2, -2, 8, 0));
-        card.setOnClickListener(v -> action.run());
-        return card;
-    }
-
-    private LinearLayout sectionTitle(String title, String action, View.OnClickListener l) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(text(title, 21, Color.WHITE, true));
+        // header: sunburst logo + settings
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        IconView logo = new IconView(this, "sunburst", Color.WHITE);
+        head.addView(logo, lp(dp(52), dp(52)));
         View sp = new View(this);
-        row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
-        TextView a = text(action, 14, Color.argb(210, 255, 255, 255), false);
-        a.setPadding(dp(10), dp(10), dp(4), dp(10));
-        a.setOnClickListener(l);
-        row.addView(a);
-        row.setLayoutParams(lp(-1, -2, 0, 10));
-        return row;
-    }
+        head.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+        head.addView(iconBtn("grid", INK, 0x66FFFFFF, 52, v -> showSettings()));
+        col.addView(head);
 
-    private Button navBtn(String label, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(14);
-        b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.setMinHeight(dp(64));
-        b.setBackground(glass(26, 24));
-        b.setOnClickListener(l);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-        p.leftMargin = dp(4); p.rightMargin = dp(4);
-        b.setLayoutParams(p);
-        return b;
-    }
+        TextView title = text("Your Notes", 40, INK, true);
+        col.addView(title, lpM(-2, -2, 0, 6, 0, 0));
+        col.addView(text("Shahin Notepad", 14, INK_SOFT, false), lpM(-2, -2, 2, 0, 0, 14));
 
-    private List<Store.Note> filteredNotes() {
-        String sort = Prefs.get(this).getString(Prefs.SORT, "edited");
-        List<Store.Note> out = new ArrayList<>();
-        String q = query.toLowerCase(Locale.ROOT);
-        for (Store.Note n : store.notes(0, sort)) {
-            if ("⭐ Favourites".equals(filterCat) && !n.favourite) continue;
-            if (!"All".equals(filterCat) && !"⭐ Favourites".equals(filterCat)
-                    && !filterCat.equals(n.category)) continue;
-            if (!q.isEmpty()) {
-                String hay = (n.title + " " + n.body + " " + n.tags + " " + n.category)
-                        .toLowerCase(Locale.ROOT);
-                if (!hay.contains(q)) continue;
+        // search
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchRow.setBackground(glass(0x80FFFFFF, 28));
+        searchRow.setPadding(dp(16), 0, dp(16), 0);
+        IconView sIcon = new IconView(this, "search", INK_SOFT);
+        searchRow.addView(sIcon, lp(dp(22), dp(22)));
+        EditText search = new EditText(this);
+        search.setHint("Search notes…");
+        search.setHintTextColor(INK_SOFT);
+        search.setTextColor(INK);
+        search.setTextSize(16);
+        search.setBackground(null);
+        search.setSingleLine(true);
+        search.setText(query);
+        search.setSelection(query.length());
+        searchRow.addView(search, new LinearLayout.LayoutParams(0, dp(52), 1));
+        col.addView(searchRow);
+
+        // filter chips
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = new LinearLayout(this);
+        chips.setPadding(0, dp(14), 0, dp(14));
+        String[] filters = {"All Notes", "To-Do", "Images", "Important"};
+        for (String f : filters) {
+            TextView chip = text(f, 15, INK, f.equals(filter));
+            chip.setPadding(dp(20), dp(11), dp(20), dp(11));
+            chip.setBackground(glass(f.equals(filter) ? YELLOW : 0x59FFFFFF, 24));
+            chip.setOnClickListener(v -> { filter = f; showHome(); });
+            chips.addView(chip, lpM(-2, -2, 0, 0, 10, 0));
+        }
+        hsv.addView(chips);
+        col.addView(hsv);
+
+        // cards: two masonry columns
+        ScrollView sv = new ScrollView(this);
+        LinearLayout cols = new LinearLayout(this);
+        cols.setPadding(0, 0, 0, dp(120));
+        LinearLayout left = new LinearLayout(this), right = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        right.setOrientation(LinearLayout.VERTICAL);
+        cols.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        cols.addView(right, lpM(0, -2, 12, 0, 0, 0));
+        right.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        ((LinearLayout.LayoutParams) right.getLayoutParams()).setMargins(dp(12), 0, 0, 0);
+
+        List<Store.Note> notes = visibleNotes();
+        if (notes.isEmpty()) {
+            TextView empty = text("No notes here yet.\nTap + to write one.", 16, INK_SOFT, false);
+            empty.setGravity(Gravity.CENTER);
+            left.addView(empty, lpM(-1, -2, 0, 40, 0, 0));
+        }
+        for (int i = 0; i < notes.size(); i++) {
+            View card = noteCard(notes.get(i));
+            (i % 2 == 0 ? left : right).addView(card, lpM(-1, -2, 0, 0, 0, 12));
+        }
+        sv.addView(cols);
+        col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.addView(col, match());
+
+        // floating + / mic pill
+        LinearLayout fab = new LinearLayout(this);
+        fab.setGravity(Gravity.CENTER_VERTICAL);
+        fab.setBackground(glass(DARK_PILL, 40));
+        fab.setPadding(dp(8), dp(8), dp(8), dp(8));
+        fab.addView(iconBtn("plus", INK, Color.WHITE, 60, v -> openEditor(null, false)));
+        View gap = new View(this);
+        fab.addView(gap, lp(dp(10), 1));
+        fab.addView(iconBtn("mic", Color.WHITE, 0x33FFFFFF, 60, v -> openEditor(null, true)));
+        FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(-2, -2);
+        fp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        fp.setMargins(0, 0, 0, dp(26));
+        screen.addView(fab, fp);
+
+        setScreen(screen);
+
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable e) {
+                String q = e.toString();
+                if (!q.equals(query)) { query = q; refreshCardsOnly(); }
             }
+        });
+    }
+
+    /** Rebuild home but keep search focus/cursor by re-showing (simple approach). */
+    void refreshCardsOnly() {
+        // Debounce-free simple refresh: only rebuild when query settles briefly.
+        ui.removeCallbacksAndMessages("search");
+        ui.postAtTime(() -> {
+            String q = query;
+            showHome();
+            query = q;
+        }, "search", android.os.SystemClock.uptimeMillis() + 450);
+    }
+
+    List<Store.Note> visibleNotes() {
+        List<Store.Note> out = new ArrayList<>();
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        for (Store.Note n : store.notes(false)) {
+            if (filter.equals("To-Do") && !n.hasChecklist()) continue;
+            if (filter.equals("Images") && n.imagePath.isEmpty()) continue;
+            if (filter.equals("Important") && !n.favourite) continue;
+            if (!q.isEmpty() && !(n.title + " " + n.body).toLowerCase(Locale.ROOT).contains(q)) continue;
             out.add(n);
         }
         return out;
     }
 
-    private LinearLayout noteCard(Store.Note n) {
+    View noteCard(Store.Note n) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(16), dp(18), dp(16));
-        card.setBackground(glass(n.pinned ? 62 : 40, 26));
-        String badges = (n.pinned ? "📌 " : "") + (n.favourite ? "⭐ " : "")
-                + (n.locked ? "🔒 " : "") + (n.audioPath.isEmpty() ? "" : "🎙️ ")
-                + (n.imagePath.isEmpty() ? "" : "📷 ")
-                + (n.reminder > System.currentTimeMillis() ? "⏰ " : "");
-        card.addView(text(badges + (n.title.isEmpty() ? "Untitled" : n.title), 20, Color.WHITE, true));
-        String preview = n.locked ? "🔒 Locked note — PIN দিয়ে খুলো"
-                : n.body.replaceAll("\\s+", " ").trim();
-        if (preview.length() > 130) preview = preview.substring(0, 130) + "…";
-        if (!preview.isEmpty())
-            card.addView(text(preview, 15, Color.argb(205, 255, 255, 255), false), lp(-2, -2, 6, 0));
-        card.addView(text(n.category.toUpperCase(Locale.ROOT)
-                        + (n.tags.isEmpty() ? "" : "  •  " + n.tags)
-                        + "   " + fmtDate(n.edited) + "  •  " + n.wordCount() + " words",
-                12, Color.argb(165, 255, 255, 255), true), lp(-2, -2, 10, 0));
-        card.setLayoutParams(lp(-1, -2, 0, 12));
-        card.setOnClickListener(v -> {
-            if (n.locked) askPin("Locked note", () -> openEditor(n));
-            else openEditor(n);
-        });
-        card.setOnLongClickListener(v -> { noteMenu(n); return true; });
+        card.setBackground(glass(CARD_COLORS[(int) (Math.abs(n.id) % CARD_COLORS.length)], 26));
+        card.setPadding(dp(16), dp(16), dp(16), dp(14));
+
+        if (!n.imagePath.isEmpty()) {
+            Bitmap bm = BitmapFactory.decodeFile(n.imagePath);
+            if (bm != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bm);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setClipToOutline(true);
+                card.addView(iv, lpM(-1, dp(120), 0, 0, 0, 10));
+            }
+        }
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = text(n.title.isEmpty() ? "Untitled" : n.title, 19, INK, true);
+        titleRow.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        if (n.pinned) {
+            IconView pin = new IconView(this, "pin", TEAL);
+            titleRow.addView(pin, lp(dp(18), dp(18)));
+        }
+        if (n.favourite) {
+            IconView star = new IconView(this, "star", 0xFFE8A100);
+            titleRow.addView(star, lpM(dp(18), dp(18), 4, 0, 0, 0));
+        }
+        card.addView(titleRow);
+
+        // body preview: checklist lines get circle markers
+        String[] lines = n.body.split("\n");
+        int shown = 0;
+        for (String line : lines) {
+            if (shown >= 5) break;
+            String s = line.trim();
+            if (s.isEmpty()) continue;
+            boolean check = s.startsWith("- [ ]") || s.startsWith("- [x]");
+            boolean done = s.startsWith("- [x]");
+            String label = check ? s.substring(5).trim() : s;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            if (check) {
+                IconView c = new IconView(this, done ? "checkcircle" : "circle", done ? TEAL : INK_SOFT);
+                row.addView(c, lp(dp(18), dp(18)));
+            }
+            TextView lt = text(label, 14.5f, done ? INK_SOFT : INK, false);
+            lt.setMaxLines(check ? 1 : 3);
+            lt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(lt, lpM(0, -2, check ? 8 : 0, 0, 0, 0));
+            ((LinearLayout.LayoutParams) lt.getLayoutParams()).weight = 1;
+            card.addView(row, lpM(-1, -2, 0, 7, 0, 0));
+            shown++;
+            if (!check && s.length() > 90) break;
+        }
+
+        card.addView(text(dateStr(n.edited), 12, INK_SOFT, false), lpM(-2, -2, 0, 10, 0, 0));
+        card.setOnClickListener(v -> openEditor(n, false));
+        card.setOnLongClickListener(v -> { noteMenu(n, true); return true; });
         return card;
     }
 
-    private void newFromTemplate(String title, String category, String body) {
-        Store.Note n = new Store.Note();
-        n.title = title; n.category = category; n.body = body;
-        openEditor(n);
-    }
-
-    // ------------------------------------------------------------- editor
-    private void openEditor(Store.Note n) {
-        screen = "editor";
-        editing = n;
-        LinearLayout root = rootLayout();
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = chip("← Back", false);
-        back.setOnClickListener(v -> { saveEditor(false); showHome(); });
-        bar.addView(back);
-        View sp = new View(this);
-        bar.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
-        Button share = chip("↗ Share", false);
-        share.setOnClickListener(v -> { syncEditor(); shareNote(editing); });
-        bar.addView(share);
-        Button menu = chip("⋮", false);
-        menu.setOnClickListener(v -> { syncEditor(); noteMenu(editing); });
-        bar.addView(menu);
-        root.addView(bar, lp(-1, -2, 0, 12));
-
-        LinearLayout metaRow = new LinearLayout(this);
-        metaRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button catBtn = chip("🗂️ " + n.category, true);
-        catBtn.setOnClickListener(v -> chooseCategory());
-        metaRow.addView(catBtn);
-        Button pinBtn = chip(n.pinned ? "📌 Pinned" : "📌 Pin", n.pinned);
-        pinBtn.setOnClickListener(v -> { editing.pinned = !editing.pinned; syncEditor(); openEditor(editing); });
-        metaRow.addView(pinBtn);
-        Button favBtn = chip(n.favourite ? "⭐" : "☆", n.favourite);
-        favBtn.setOnClickListener(v -> { editing.favourite = !editing.favourite; syncEditor(); openEditor(editing); });
-        metaRow.addView(favBtn);
-        Button lockBtn = chip(n.locked ? "🔒 Locked" : "🔓 Lock", n.locked);
-        lockBtn.setOnClickListener(v -> { editing.locked = !editing.locked; syncEditor(); openEditor(editing); });
-        metaRow.addView(lockBtn);
-        HorizontalScrollView mhs = new HorizontalScrollView(this);
-        mhs.setHorizontalScrollBarEnabled(false);
-        mhs.addView(metaRow);
-        root.addView(mhs, lp(-1, -2, 0, 8));
-
-        edMeta = text("", 13, Color.argb(180, 255, 255, 255), false);
-        root.addView(edMeta, lp(-2, -2, 0, 10));
-
-        edTitle = input("Title", n.title, false);
-        edTitle.setTextSize(26);
-        edTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(edTitle, lp(-1, -2, 0, 10));
-
-        if (!n.imagePath.isEmpty()) {
-            Bitmap bmp = decodeScaled(n.imagePath, 1000);
-            if (bmp != null) {
-                ImageView iv = new ImageView(this);
-                iv.setImageBitmap(bmp);
-                iv.setAdjustViewBounds(true);
-                iv.setBackground(glass(30, 22));
-                iv.setPadding(dp(6), dp(6), dp(6), dp(6));
-                root.addView(iv, lp(-1, -2, 0, 10));
-            }
-        }
-        if (!n.audioPath.isEmpty()) {
-            Button play = bigButton("▶️  Voice note শোনো", false);
-            play.setOnClickListener(v -> playAudio(n.audioPath));
-            root.addView(play, lp(-1, -2, 0, 10));
-        }
-
-        edBody = input("এখানে লেখো…", n.body, true);
-        edBody.setMinHeight(dp(300));
-        root.addView(edBody, lp(-1, -2, 0, 10));
-
-        HorizontalScrollView fhs = new HorizontalScrollView(this);
-        fhs.setHorizontalScrollBarEnabled(false);
-        LinearLayout fmt = new LinearLayout(this);
-        fmt.setOrientation(LinearLayout.HORIZONTAL);
-        String[][] tools = {
-                {"B", "**", "**"}, {"I", "*", "*"}, {"U", "__", "__"},
-                {"H", "\n# ", ""}, {"• List", "\n- ", ""}, {"☐ Task", "\n☐ ", ""},
-                {"❝ Quote", "\n> ", ""}, {"— Line", "\n---\n", ""},
-        };
-        for (String[] t : tools) {
-            Button b = chip(t[0], false);
-            b.setOnClickListener(v -> insertFormat(t[1], t[2]));
-            fmt.addView(b);
-        }
-        fhs.addView(fmt);
-        root.addView(fhs, lp(-1, -2, 0, 12));
-
-        checklistBox = new LinearLayout(this);
-        checklistBox.setOrientation(LinearLayout.VERTICAL);
-        root.addView(checklistBox);
-        refreshChecklist();
-        edBody.setOnFocusChangeListener((v, has) -> { if (!has) refreshChecklist(); });
-
-        edTags = input("Tags (comma দিয়ে: work, important)", n.tags, false);
-        root.addView(edTags, lp(-1, -2, 6, 10));
-        edLink = input("🔗 Reference link (optional)", n.link, false);
-        root.addView(edLink, lp(-1, -2, 0, 14));
-
-        Button ai = bigButton("✨  AI Tools — Summary • Rewrite • Translate", true);
-        ai.setOnClickListener(v -> { syncEditor(); aiMenu(); });
-        root.addView(ai, lp(-1, -2, 0, 10));
-
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        Button voice = bigButton(recording ? "⏹️ Stop" : "🎙️ Voice", false);
-        voice.setOnClickListener(v -> {
-            if (recording) stopVoiceNote();
-            else { syncEditor(); pendingVoiceNote = editing; startRecording(); }
-        });
-        row1.addView(voice, new LinearLayout.LayoutParams(0, -2, 1));
-        Button photo = bigButton("📷 Photo", false);
-        photo.setOnClickListener(v -> { syncEditor(); pickPhoto(); });
-        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(0, -2, 1);
-        pp.leftMargin = dp(10);
-        row1.addView(photo, pp);
-        root.addView(row1, lp(-1, -2, 0, 10));
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        Button remind = bigButton(editing.reminder > System.currentTimeMillis()
-                ? "⏰ " + fmtDate(editing.reminder) : "⏰ Reminder", false);
-        remind.setOnClickListener(v -> { syncEditor(); pickReminder(); });
-        row2.addView(remind, new LinearLayout.LayoutParams(0, -2, 1));
-        Button save = bigButton("💾 Save", true);
-        save.setOnClickListener(v -> { saveEditor(true); showHome(); });
-        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, -2, 1);
-        sp2.leftMargin = dp(10);
-        row2.addView(save, sp2);
-        root.addView(row2, lp(-1, -2, 0, 0));
-
-        updateMeta();
-        setContentView(scroll(root));
-    }
-
-    private void updateMeta() {
-        if (edMeta == null || editing == null) return;
-        String s = editing.id == 0 ? "New note" : "Edited " + fmtDate(editing.edited);
-        edMeta.setText(s + "  •  " + editing.wordCount() + " words"
-                + (editing.reminder > System.currentTimeMillis()
-                ? "  •  ⏰ " + new SimpleDateFormat("d MMM h:mm a", Locale.ENGLISH)
-                .format(new Date(editing.reminder)) : ""));
-    }
-
-    private void syncEditor() {
-        if (editing == null || edTitle == null) return;
-        editing.title = edTitle.getText().toString().trim();
-        editing.body = edBody.getText().toString();
-        editing.tags = edTags.getText().toString().trim();
-        editing.link = edLink.getText().toString().trim();
-    }
-
-    private void saveEditor(boolean announce) {
-        if (editing == null) return;
-        syncEditor();
-        if (editing.title.isEmpty() && editing.body.trim().isEmpty()
-                && editing.imagePath.isEmpty() && editing.audioPath.isEmpty()) {
-            if (editing.id > 0) { /* keep existing, just update */ }
-            else return;
-        }
-        if (editing.id == 0) store.insert(editing);
-        else store.update(editing);
-        updateMeta();
-        if (announce) toast("💾 Note save হয়েছে");
-    }
-
-    private void insertFormat(String before, String after) {
-        int start = Math.max(0, edBody.getSelectionStart());
-        int end = Math.max(start, edBody.getSelectionEnd());
-        String sel = edBody.getText().subSequence(start, end).toString();
-        edBody.getText().replace(start, end, before + sel + after);
-        edBody.setSelection(start + before.length() + sel.length());
-        edBody.requestFocus();
-    }
-
-    private void refreshChecklist() {
-        if (checklistBox == null || edBody == null) return;
-        checklistBox.removeAllViews();
-        String[] lines = edBody.getText().toString().split("\n", -1);
-        boolean any = false;
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i].trim();
-            if (!line.startsWith("☐") && !line.startsWith("☑")) continue;
-            if (!any) {
-                checklistBox.addView(text("Action Items", 18, Color.WHITE, true), lp(-2, -2, 4, 6));
-                any = true;
-            }
-            final int idx = i;
-            CheckBox cb = new CheckBox(this);
-            cb.setText(line.substring(1).trim());
-            cb.setTextSize(16);
-            cb.setTextColor(Color.WHITE);
-            cb.setChecked(line.startsWith("☑"));
-            cb.setMinHeight(dp(52));
-            cb.setBackground(glass(30, 16));
-            cb.setPadding(dp(12), dp(8), dp(12), dp(8));
-            cb.setOnCheckedChangeListener((btn, checked) -> {
-                String[] ls = edBody.getText().toString().split("\n", -1);
-                if (idx < ls.length) {
-                    ls[idx] = ls[idx].replaceFirst(checked ? "☐" : "☑", checked ? "☑" : "☐");
-                    edBody.setText(String.join("\n", ls));
-                }
-            });
-            checklistBox.addView(cb, lp(-1, -2, 0, 8));
-        }
-    }
-
-    private void chooseCategory() {
-        List<String> cats = store.categories();
-        new AlertDialog.Builder(this)
-                .setTitle("Category বেছে নাও")
-                .setItems(cats.toArray(new String[0]), (d, w) -> {
-                    syncEditor();
-                    editing.category = cats.get(w);
-                    openEditor(editing);
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void noteMenu(Store.Note n) {
+    void noteMenu(Store.Note n, boolean fromHome) {
         String[] items = {
-                n.pinned ? "📌 Unpin" : "📌 Pin",
-                n.favourite ? "⭐ Unfavourite" : "⭐ Favourite",
-                n.locked ? "🔓 Unlock note" : "🔒 Lock note",
-                "📋 Copy text", "↗ Share", "🗂️ Duplicate",
-                n.archived ? "📤 Unarchive" : "📦 Archive",
-                n.trashed ? "♻️ Restore" : "🗑️ Move to Trash",
-        };
+                n.pinned ? "Unpin" : "Pin",
+                n.favourite ? "Remove from Important" : "Mark Important",
+                "Share", "Delete"};
         new AlertDialog.Builder(this)
-                .setTitle(n.title.isEmpty() ? "Untitled" : n.title)
-                .setItems(items, (d, w) -> {
-                    switch (w) {
-                        case 0: n.pinned = !n.pinned; break;
-                        case 1: n.favourite = !n.favourite; break;
-                        case 2: n.locked = !n.locked; break;
-                        case 3: copyNote(n); return;
-                        case 4: shareNote(n); return;
-                        case 5:
-                            Store.Note copy = n.copy();
-                            copy.title = n.title + " (copy)";
-                            store.insert(copy);
-                            toast("Duplicate তৈরি হয়েছে");
-                            refreshCurrent();
-                            return;
-                        case 6: n.archived = !n.archived; break;
-                        case 7: n.trashed = !n.trashed; if (!n.trashed) n.archived = false; break;
-                    }
-                    if (n.id == 0) store.insert(n); else store.update(n);
-                    refreshCurrent();
-                })
-                .setNegativeButton("Cancel", null).show();
+                .setTitle(n.title.isEmpty() ? "Note" : n.title)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) { n.pinned = !n.pinned; store.update(n); }
+                    else if (which == 1) { n.favourite = !n.favourite; store.update(n); }
+                    else if (which == 2) { shareNote(n); return; }
+                    else { n.trashed = true; store.update(n); toast("Moved to Trash"); }
+                    if (fromHome) showHome(); else showHome();
+                }).show();
     }
 
-    private void refreshCurrent() {
-        switch (screen) {
-            case "categories": showCategories(); break;
-            case "archive": showListScreen(1); break;
-            case "trash": showListScreen(2); break;
-            case "editor": openEditor(editing); break;
-            default: showHome();
-        }
-    }
-
-    private void copyNote(Store.Note n) {
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("note",
-                n.title + "\n\n" + n.body));
-        toast("📋 Copy হয়েছে");
-    }
-
-    private void shareNote(Store.Note n) {
-        String text = n.title + "\n\n" + n.body
-                + (n.link.isEmpty() ? "" : "\n\n" + n.link);
-        Intent i = new Intent(Intent.ACTION_SEND)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_SUBJECT, n.title)
-                .putExtra(Intent.EXTRA_TEXT, text);
+    void shareNote(Store.Note n) {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT, n.title);
+        i.putExtra(Intent.EXTRA_TEXT, (n.title.isEmpty() ? "" : n.title + "\n\n") + n.body);
         startActivity(Intent.createChooser(i, "Share note"));
     }
 
-    private Bitmap decodeScaled(String path, int maxW) {
-        try {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(path, o);
-            int sample = 1;
-            while (o.outWidth / sample > maxW) sample *= 2;
-            BitmapFactory.Options o2 = new BitmapFactory.Options();
-            o2.inSampleSize = sample;
-            return BitmapFactory.decodeFile(path, o2);
-        } catch (Exception e) { return null; }
-    }
-
-    // ------------------------------------------------------------- categories & lists
-    private void showCategories() {
-        screen = "categories";
-        LinearLayout root = rootLayout();
-        root.addView(topBar("Categories"), lp(-1, -2, 0, 14));
-        root.addView(text("Categories", 34, Color.WHITE, true));
-        root.addView(text("Organize your secure life", 15, Color.argb(190, 255, 255, 255), false),
-                lp(-2, -2, 2, 16));
-        List<String> cats = store.categories();
-        for (int i = 0; i < cats.size(); i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int j = i; j < Math.min(i + 2, cats.size()); j++) {
-                String cat = cats.get(j);
-                int defIdx = -1;
-                for (int k = 0; k < Store.DEFAULT_CATEGORIES.length; k++)
-                    if (Store.DEFAULT_CATEGORIES[k].equals(cat)) defIdx = k;
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(16), dp(16), dp(16), dp(16));
-                card.setBackground(glass(44, 26));
-                card.addView(text((defIdx >= 0 ? Store.CATEGORY_ICONS[defIdx] : "🗂️")
-                        + "    " + store.countInCategory(cat), 16, Color.WHITE, true));
-                card.addView(text(cat, 20, Color.WHITE, true), lp(-2, -2, 14, 2));
-                card.addView(text(defIdx >= 0 ? Store.CATEGORY_SUBS[defIdx] : "Custom category",
-                        13, Color.argb(195, 255, 255, 255), false));
-                card.setOnClickListener(v -> { filterCat = cat; query = ""; showHome(); });
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(142), 1);
-                if (j == i) p.rightMargin = dp(10);
-                p.bottomMargin = dp(12);
-                row.addView(card, p);
-            }
-            root.addView(row);
-        }
-        Button create = bigButton("＋  Create New Category", false);
-        create.setOnClickListener(v -> {
-            EditText name = input("Category name", "", false);
-            new AlertDialog.Builder(this).setTitle("New Category").setView(name)
-                    .setPositiveButton("Create", (d, w) -> {
-                        String s = name.getText().toString().trim();
-                        if (!s.isEmpty()) { store.addCategory(s); showCategories(); }
-                    })
-                    .setNegativeButton("Cancel", null).show();
-        });
-        root.addView(create, lp(-1, -2, 4, 12));
-        root.addView(bottomNav());
-        setContentView(scroll(root));
-    }
-
-    private LinearLayout bottomNav() {
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setPadding(dp(8), dp(8), dp(8), dp(8));
-        nav.setBackground(glass(46, 30));
-        nav.addView(navBtn("🏠\nHome", v -> showHome()));
-        nav.addView(navBtn("📦\nArchive", v -> showListScreen(1)));
-        nav.addView(navBtn("🗑️\nTrash", v -> showListScreen(2)));
-        nav.addView(navBtn("⚙️\nSettings", v -> showSettings()));
-        return nav;
-    }
-
-    private void showListScreen(int state) {
-        screen = state == 1 ? "archive" : "trash";
-        LinearLayout root = rootLayout();
-        root.addView(topBar(state == 1 ? "Archive" : "Trash"), lp(-1, -2, 0, 14));
-        root.addView(text(state == 1 ? "📦 Archive" : "🗑️ Trash", 32, Color.WHITE, true),
-                lp(-2, -2, 0, 14));
-        List<Store.Note> notes = store.notes(state, null);
-        if (notes.isEmpty())
-            root.addView(text("এখানে কিছু নেই।", 16, Color.argb(200, 255, 255, 255), false),
-                    lp(-2, -2, 8, 12));
-        for (Store.Note n : notes) {
-            root.addView(noteCard(n));
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            Button restore = chip("♻️ Restore", true);
-            restore.setOnClickListener(v -> {
-                n.trashed = false; n.archived = false; store.update(n); showListScreen(state);
-            });
-            row.addView(restore);
-            if (state == 2) {
-                Button del = chip("❌ Delete forever", false);
-                del.setOnClickListener(v -> new AlertDialog.Builder(this)
-                        .setTitle("Delete forever?")
-                        .setMessage("এই note আর ফেরত আসবে না।")
-                        .setPositiveButton("Delete", (d, w) -> {
-                            store.deleteForever(n.id); showListScreen(state);
-                        })
-                        .setNegativeButton("Cancel", null).show());
-                row.addView(del);
-            }
-            root.addView(row, lp(-1, -2, 0, 14));
-        }
-        root.addView(bottomNav());
-        setContentView(scroll(root));
-    }
-
-    private void showTemplates() {
-        screen = "templates";
-        LinearLayout root = rootLayout();
-        root.addView(topBar("Templates"), lp(-1, -2, 0, 14));
-        root.addView(text("Templates", 32, Color.WHITE, true), lp(-2, -2, 0, 14));
-        String[][] t = {
-                {"✈️ Travel Journal", "Travel", "📍 Place:\n📅 Date:\n\nPlan:\n☐ \n\nMemories:\n"},
-                {"📚 Class Summary", "Education", "Topic:\n\nKey points:\n- \n\nQuestions:\n- "},
-                {"🤝 Meeting Notes", "Work", "Agenda:\n- \n\nDecisions:\n- \n\nAction Items\n☐ "},
-                {"🌙 Daily Journal", "Personal", "আজ কেমন গেল:\n\nশিখলাম:\n\nকালকের plan:\n☐ "},
-                {"🛒 Shopping List", "Personal", "☐ \n☐ \n☐ "},
-                {"💡 Idea Note", "Personal", "Idea:\n\nকেন ভালো:\n\nপরের step:\n☐ "},
-                {"💰 Expense Note", "Finance", "Date:\nItem:\nAmount: ৳\nNote:"},
-                {"🎯 Goal Plan", "Personal", "Goal:\n\nDeadline:\n\nSteps:\n☐ \n☐ \n☐ "},
-        };
-        for (String[] x : t) {
-            Button b = bigButton(x[0], false);
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> newFromTemplate(
-                    x[0].substring(x[0].indexOf(' ') + 1), x[1], x[2]));
-            root.addView(b, lp(-1, -2, 0, 10));
-        }
-        root.addView(bottomNav());
-        setContentView(scroll(root));
-    }
-
-    // ------------------------------------------------------------- settings
-    private void showSettings() {
-        screen = "settings";
-        LinearLayout root = rootLayout();
-        root.addView(topBar("Settings"), lp(-1, -2, 0, 14));
-        root.addView(text("⚙️ Settings", 32, Color.WHITE, true), lp(-2, -2, 0, 16));
-
-        root.addView(text("Smart Role", 19, Color.WHITE, true), lp(-2, -2, 0, 8));
-        LinearLayout roles = new LinearLayout(this);
-        roles.setOrientation(LinearLayout.HORIZONTAL);
-        String curRole = Prefs.get(this).getString(Prefs.ROLE, "Other");
-        for (String r : new String[]{"Student", "Worker", "Freelancer", "Other"}) {
-            Button b = chip(r, r.equals(curRole));
-            b.setOnClickListener(v -> {
-                Prefs.get(this).edit().putString(Prefs.ROLE, r).apply(); showSettings();
-            });
-            roles.addView(b);
-        }
-        HorizontalScrollView rhs = new HorizontalScrollView(this);
-        rhs.setHorizontalScrollBarEnabled(false);
-        rhs.addView(roles);
-        root.addView(rhs, lp(-1, -2, 0, 18));
-
-        root.addView(text("✨ Gemini AI", 19, Color.WHITE, true), lp(-2, -2, 0, 6));
-        root.addView(text(Gemini.hasKey(this)
-                        ? "API key save আছে (encrypted, শুধু এই ফোনে)। নতুন key দিলে replace হবে।"
-                        : "AI tools চালাতে তোমার নিজের Gemini API key বসাও। Key encrypted হয়ে শুধু এই ফোনেই থাকবে।",
-                14, Color.argb(200, 255, 255, 255), false), lp(-2, -2, 0, 10));
-        EditText keyIn = input("Gemini API key", "", false);
-        keyIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(keyIn, lp(-1, -2, 0, 10));
-        EditText modelIn = input("Model", Gemini.model(this), false);
-        root.addView(modelIn, lp(-1, -2, 0, 10));
-        Button saveKey = bigButton("💾 Save key & model", true);
-        saveKey.setOnClickListener(v -> {
-            try {
-                String k = keyIn.getText().toString().trim();
-                if (!k.isEmpty()) Gemini.saveKey(this, k);
-                Gemini.saveModel(this, modelIn.getText().toString());
-                toast("Save হয়েছে। Model: " + Gemini.model(this));
-                showSettings();
-            } catch (Exception e) {
-                toast("Save করা গেল না: " + e.getMessage());
-            }
-        });
-        root.addView(saveKey, lp(-1, -2, 0, 10));
-        Button testKey = bigButton("🧪 Key test করো", false);
-        testKey.setOnClickListener(v -> {
-            toast("Test হচ্ছে…");
-            new Thread(() -> {
-                try {
-                    String r = Gemini.testKey(this);
-                    runOnUiThread(() -> toast("✓ Gemini key কাজ করছে (Model: "
-                            + Gemini.model(this) + ") " + r));
-                } catch (Exception e) {
-                    runOnUiThread(() -> toast("✗ " + e.getMessage()));
-                }
-            }).start();
-        });
-        root.addView(testKey, lp(-1, -2, 0, 18));
-
-        root.addView(text("🔐 PIN Lock", 19, Color.WHITE, true), lp(-2, -2, 0, 6));
-        root.addView(text(Prefs.pinEnabled(this)
-                        ? "App lock ON আছে। App খুললে PIN লাগবে।"
-                        : "App lock OFF। PIN set করলে app আর locked note খুলতে PIN লাগবে।",
-                14, Color.argb(200, 255, 255, 255), false), lp(-2, -2, 0, 10));
-        EditText pinIn = input("নতুন PIN (কমপক্ষে 4 digit)", "", false);
-        pinIn.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        root.addView(pinIn, lp(-1, -2, 0, 10));
-        LinearLayout pinRow = new LinearLayout(this);
-        pinRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button setPin = bigButton("PIN set করো", true);
-        setPin.setOnClickListener(v -> {
-            String p = pinIn.getText().toString().trim();
-            if (p.length() < 4) { toast("PIN কমপক্ষে 4 digit হতে হবে"); return; }
-            Prefs.setPin(this, p);
-            unlockedSession = true;
-            toast("🔐 PIN set হয়েছে");
-            showSettings();
-        });
-        pinRow.addView(setPin, new LinearLayout.LayoutParams(0, -2, 1));
-        if (Prefs.pinEnabled(this)) {
-            Button offPin = bigButton("Lock OFF", false);
-            offPin.setOnClickListener(v -> askPin("PIN দিয়ে lock বন্ধ করো", () -> {
-                Prefs.clearPin(this); toast("Lock বন্ধ হয়েছে"); showSettings();
-            }));
-            LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(0, -2, 1);
-            op.leftMargin = dp(10);
-            pinRow.addView(offPin, op);
-        }
-        root.addView(pinRow, lp(-1, -2, 0, 18));
-
-        root.addView(text("🎨 Accent colour", 19, Color.WHITE, true), lp(-2, -2, 0, 8));
-        LinearLayout accents = new LinearLayout(this);
-        accents.setOrientation(LinearLayout.HORIZONTAL);
-        String curAccent = Prefs.get(this).getString(Prefs.ACCENT, "purple");
-        String[][] acc = {{"purple", "🟣 Purple"}, {"blue", "🔵 Blue"}, {"mint", "🟢 Mint"},
-                {"orange", "🟠 Orange"}, {"pink", "🩷 Pink"}};
-        for (String[] a : acc) {
-            Button b = chip(a[1], a[0].equals(curAccent));
-            b.setOnClickListener(v -> {
-                Prefs.get(this).edit().putString(Prefs.ACCENT, a[0]).apply(); showSettings();
-            });
-            accents.addView(b);
-        }
-        HorizontalScrollView ahs = new HorizontalScrollView(this);
-        ahs.setHorizontalScrollBarEnabled(false);
-        ahs.addView(accents);
-        root.addView(ahs, lp(-1, -2, 0, 18));
-
-        root.addView(text("↕️ Sort notes", 19, Color.WHITE, true), lp(-2, -2, 0, 8));
-        LinearLayout sorts = new LinearLayout(this);
-        sorts.setOrientation(LinearLayout.HORIZONTAL);
-        String curSort = Prefs.get(this).getString(Prefs.SORT, "edited");
-        String[][] so = {{"edited", "Recently edited"}, {"created", "Newest"},
-                {"oldest", "Oldest"}, {"title", "Title A–Z"}};
-        for (String[] s : so) {
-            Button b = chip(s[1], s[0].equals(curSort));
-            b.setOnClickListener(v -> {
-                Prefs.get(this).edit().putString(Prefs.SORT, s[0]).apply(); showSettings();
-            });
-            sorts.addView(b);
-        }
-        HorizontalScrollView shs = new HorizontalScrollView(this);
-        shs.setHorizontalScrollBarEnabled(false);
-        shs.addView(sorts);
-        root.addView(shs, lp(-1, -2, 0, 18));
-
-        Button backup = bigButton("💾 Backup — সব note export করো", false);
-        backup.setOnClickListener(v -> exportBackup());
-        root.addView(backup, lp(-1, -2, 0, 10));
-        Button archive = bigButton("📦 Archive", false);
-        archive.setOnClickListener(v -> showListScreen(1));
-        root.addView(archive, lp(-1, -2, 0, 10));
-        Button trash = bigButton("🗑️ Trash", false);
-        trash.setOnClickListener(v -> showListScreen(2));
-        root.addView(trash, lp(-1, -2, 0, 16));
-        root.addView(text("Shahin Notes v1.0 — personal AI notepad\nDesign: AI Purple Liquid Glass",
-                13, Color.argb(160, 255, 255, 255), false), lp(-2, -2, 0, 12));
-        root.addView(bottomNav());
-        setContentView(scroll(root));
-    }
-
-    // ------------------------------------------------------------- AI tools
-    private void aiMenu() {
-        String[] items = {
-                "📝 Summary বানাও", "✨ লেখা সুন্দর করে সাজাও (rewrite)",
-                "🇬🇧 Bangla → English translate", "🇧🇩 English → Bangla translate",
-                "🏷️ Title + tags সাজেস্ট করো", "✅ Action items বের করো",
-                "🎙️ Voice note থেকে লেখা বানাও",
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("✨ AI Tools")
-                .setItems(items, (d, w) -> {
-                    if (!Gemini.hasKey(this)) {
-                        new AlertDialog.Builder(this)
-                                .setTitle("Gemini key লাগবে")
-                                .setMessage("AI tools চালাতে Settings-এ তোমার Gemini API key বসাও।")
-                                .setPositiveButton("Settings", (dd, ww) -> showSettings())
-                                .setNegativeButton("Cancel", null).show();
-                        return;
-                    }
-                    String body = editing.body.trim();
-                    switch (w) {
-                        case 0: runAi("Summarise this note clearly in the same language as the note. "
-                                + "Use short bullet points for key points. Output only the summary.\n\n" + body,
-                                "summary"); break;
-                        case 1: runAi("Rewrite this note neatly: fix spelling and grammar, add proper "
-                                + "punctuation and paragraphs, keep the same language and meaning, "
-                                + "do not shorten. Output only the rewritten note.\n\n" + body, "replace"); break;
-                        case 2: runAi("Translate this note into natural English. Keep formatting and "
-                                + "checklist lines. Output only the translation.\n\n" + body, "append"); break;
-                        case 3: runAi("Translate this note into natural Bangla. Keep formatting and "
-                                + "checklist lines. Output only the translation.\n\n" + body, "append"); break;
-                        case 4: runAi("For this note, output exactly two lines:\nTITLE: <short title>\n"
-                                + "TAGS: <3-5 comma separated tags>\n\n" + body, "titleTags"); break;
-                        case 5: runAi("Extract action items / to-dos from this note as checklist lines "
-                                + "starting with ☐ . Output only the checklist lines.\n\n" + body, "append"); break;
-                        case 6: transcribeVoice(); break;
-                    }
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void runAi(String prompt, String mode) {
-        toast("✨ AI কাজ করছে…");
-        new Thread(() -> {
-            try {
-                String out = Gemini.generateText(this, prompt);
-                runOnUiThread(() -> applyAi(out, mode));
-            } catch (Exception e) {
-                runOnUiThread(() -> toast("✗ " + e.getMessage()));
-            }
-        }).start();
-    }
-
-    private void applyAi(String out, String mode) {
-        syncEditor();
-        switch (mode) {
-            case "replace":
-                editing.body = out;
-                break;
-            case "titleTags":
-                for (String line : out.split("\n")) {
-                    if (line.startsWith("TITLE:")) editing.title = line.substring(6).trim();
-                    if (line.startsWith("TAGS:")) editing.tags = line.substring(5).trim();
-                }
-                break;
-            case "summary":
-                editing.body = editing.body + "\n\n—— ✨ AI Summary ——\n" + out;
-                break;
-            default:
-                editing.body = editing.body + "\n\n" + out;
-        }
-        if (editing.id == 0) store.insert(editing); else store.update(editing);
-        toast("✨ AI হয়ে গেছে");
-        openEditor(editing);
-    }
-
-    private void transcribeVoice() {
-        if (editing.audioPath.isEmpty()) {
-            toast("এই note-এ voice note নেই। আগে 🎙️ Voice দিয়ে record করো।");
-            return;
-        }
-        toast("🎙️ Voice থেকে লেখা হচ্ছে…");
-        File f = new File(editing.audioPath);
-        new Thread(() -> {
-            try {
-                String out = Gemini.generateAudio(this, f,
-                        "Transcribe this speech neatly in the language spoken (Bangla or English), "
-                                + "with proper punctuation. Output only the text.", "audio/mp4");
-                runOnUiThread(() -> applyAi(out, "append"));
-            } catch (Exception e) {
-                runOnUiThread(() -> toast("✗ " + e.getMessage()));
-            }
-        }).start();
-    }
-
-    // ------------------------------------------------------------- voice
-    private void startVoiceNote() {
-        Store.Note n = new Store.Note();
-        n.title = "Voice Note 🎙️";
-        n.category = "Personal";
-        pendingVoiceNote = n;
-        startRecording();
-    }
-
-    private void startRecording() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD);
-            return;
-        }
-        try {
-            File dir = new File(getFilesDir(), "voice");
-            dir.mkdirs();
-            recordingFile = new File(dir, "voice_" + System.currentTimeMillis() + ".m4a");
-            recorder = new MediaRecorder();
-            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            recorder.setAudioEncodingBitRate(96000);
-            recorder.setAudioSamplingRate(44100);
-            recorder.setOutputFile(recordingFile.getAbsolutePath());
-            recorder.prepare();
-            recorder.start();
-            recording = true;
-            toast("🎙️ Recording হচ্ছে… থামাতে আবার Voice/Stop চাপো");
-            if (pendingVoiceNote != null && pendingVoiceNote.id == 0
-                    && !"editor".equals(screen)) {
-                openEditor(pendingVoiceNote);
-            } else if ("editor".equals(screen)) {
-                openEditor(editing);
-            }
-        } catch (Exception e) {
-            recording = false;
-            toast("Record শুরু করা গেল না: " + e.getMessage());
-        }
-    }
-
-    private void stopVoiceNote() {
-        try {
-            if (recorder != null) { recorder.stop(); recorder.release(); }
-        } catch (Exception ignored) {}
-        recorder = null;
-        recording = false;
-        Store.Note target = pendingVoiceNote != null ? pendingVoiceNote : editing;
-        if (target != null && recordingFile != null && recordingFile.exists()) {
-            target.audioPath = recordingFile.getAbsolutePath();
-            if (target.body == null || target.body.trim().isEmpty())
-                target.body = "🎙️ Voice note — শুনতে উপরের play button চাপো। "
-                        + "AI Tools থেকে লেখায় বদলাতে পারো।";
-            editing = target;
-            if (editing.id == 0) store.insert(editing); else store.update(editing);
-            toast("🎙️ Voice note save হয়েছে");
-            openEditor(editing);
-        }
-        pendingVoiceNote = null;
-    }
-
-    private void playAudio(String path) {
-        try {
-            if (player != null) { player.release(); player = null; }
-            player = new MediaPlayer();
-            player.setDataSource(path);
-            player.prepare();
-            player.start();
-            toast("▶️ বাজছে…");
-        } catch (Exception e) {
-            toast("Voice note বাজানো গেল না");
-        }
-    }
-
-    // ------------------------------------------------------------- photo
-    private void pickPhotoForNewNote() {
-        Store.Note n = new Store.Note();
-        n.title = "Photo Note 📷";
+    // ------------------------------------------------------------ editor
+    void openEditor(Store.Note n, boolean startVoice) {
         editing = n;
-        pickPhoto();
-    }
+        FrameLayout screen = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(18), dp(20), 0);
 
-    private void pickPhoto() {
-        String[] items = {"🖼️ Gallery থেকে নাও", "📸 Camera দিয়ে তোলো"};
-        new AlertDialog.Builder(this).setTitle("Photo যোগ করো")
-                .setItems(items, (d, w) -> {
-                    if (w == 0) {
-                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                                .setType("image/*")
-                                .addCategory(Intent.CATEGORY_OPENABLE);
-                        startActivityForResult(i, REQ_IMAGE);
-                    } else {
-                        startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_CAMERA);
-                    }
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
+        LinearLayout head = new LinearLayout(this);
+        head.addView(iconBtn("back", INK, 0x66FFFFFF, 52, v -> { saveEditor(); showHome(); }));
+        View sp = new View(this);
+        head.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+        head.addView(iconBtn("dots", INK, 0x66FFFFFF, 52, v -> {
+            saveEditor();
+            if (editing != null) noteMenu(editing, false);
+        }));
+        col.addView(head);
 
-    private File copyToAppStorage(InputStream in, String prefix, String ext) throws Exception {
-        File dir = new File(getFilesDir(), "images");
-        dir.mkdirs();
-        File out = new File(dir, prefix + System.currentTimeMillis() + ext);
-        try (OutputStream os = new FileOutputStream(out)) {
-            byte[] buf = new byte[8192];
-            int r;
-            while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(18), 0, dp(130));
+
+        photoView = new ImageView(this);
+        photoView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photoView.setVisibility(View.GONE);
+        body.addView(photoView, lpM(-1, dp(210), 0, 0, 0, 16));
+        if (n != null && !n.imagePath.isEmpty()) {
+            Bitmap bm = BitmapFactory.decodeFile(n.imagePath);
+            if (bm != null) { photoView.setImageBitmap(bm); photoView.setVisibility(View.VISIBLE); }
         }
-        return out;
-    }
 
-    // ------------------------------------------------------------- reminder & backup
-    private void pickReminder() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
-                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        titleEt = new EditText(this);
+        titleEt.setHint("Title");
+        titleEt.setHintTextColor(0x804A6B5E);
+        titleEt.setTextColor(INK);
+        titleEt.setTextSize(30);
+        titleEt.setTypeface(Typeface.DEFAULT_BOLD);
+        titleEt.setBackground(null);
+        titleEt.setPadding(0, 0, 0, dp(8));
+        if (n != null) titleEt.setText(n.title);
+        body.addView(titleEt);
+
+        checklistBox = new LinearLayout(this);
+        checklistBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(checklistBox);
+
+        bodyEt = new EditText(this);
+        bodyEt.setHint("Write your note…");
+        bodyEt.setHintTextColor(0x804A6B5E);
+        bodyEt.setTextColor(INK);
+        bodyEt.setTextSize(17.5f);
+        bodyEt.setLineSpacing(0, 1.3f);
+        bodyEt.setBackground(null);
+        bodyEt.setGravity(Gravity.TOP);
+        bodyEt.setMinLines(8);
+        if (n != null) bodyEt.setText(n.body);
+        body.addView(bodyEt);
+        sv.addView(body);
+        col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.addView(col, match());
+
+        // floating dark glass toolbar: voice / camera / image / checklist
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(glass(DARK_PILL, 40));
+        bar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        bar.addView(iconBtn("sparkle", INK, Color.WHITE, 56, v -> startVoiceTyping()));
+        bar.addView(iconBtn("camera", Color.WHITE, 0x33FFFFFF, 56, v -> pickCamera()));
+        bar.addView(iconBtn("image", Color.WHITE, 0x33FFFFFF, 56, v -> pickGallery()));
+        bar.addView(iconBtn("list", Color.WHITE, 0x33FFFFFF, 56, v -> insertChecklist()));
+        for (int i = 1; i < bar.getChildCount(); i++) {
+            ((LinearLayout.LayoutParams) bar.getChildAt(i).getLayoutParams()).setMargins(dp(8), 0, 0, 0);
         }
-        Calendar cal = Calendar.getInstance();
-        cal.add(Calendar.HOUR_OF_DAY, 1);
-        new DatePickerDialog(this, (view, y, m, day) -> {
-            new TimePickerDialog(this, (v2, h, min) -> {
-                Calendar when = Calendar.getInstance();
-                when.set(y, m, day, h, min, 0);
-                if (when.getTimeInMillis() <= System.currentTimeMillis()) {
-                    toast("সময়টা পার হয়ে গেছে, ভবিষ্যতের সময় দাও");
-                    return;
-                }
-                syncEditor();
-                editing.reminder = when.getTimeInMillis();
-                if (editing.id == 0) store.insert(editing); else store.update(editing);
-                scheduleReminder(editing);
-                toast("⏰ Reminder set: " + new SimpleDateFormat("d MMM h:mm a", Locale.ENGLISH)
-                        .format(when.getTime()));
-                openEditor(editing);
-            }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false).show();
-        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2);
+        bp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        bp.setMargins(0, 0, 0, dp(26));
+        screen.addView(bar, bp);
+
+        setScreen(screen);
+        renderChecklist();
+        bodyEt.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable e) { renderChecklist(); }
+        });
+        if (startVoice) ui.postDelayed(this::startVoiceTyping, 350);
+        else if (n == null) { titleEt.requestFocus(); }
     }
 
-    private void scheduleReminder(Store.Note n) {
-        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
-        Intent i = new Intent(this, ReminderReceiver.class)
-                .putExtra("title", n.title)
-                .putExtra("note_id", n.id);
-        PendingIntent pi = PendingIntent.getBroadcast(this, (int) n.id, i,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    void renderChecklist() {
+        if (checklistBox == null || bodyEt == null) return;
+        checklistBox.removeAllViews();
+        String[] lines = bodyEt.getText().toString().split("\n", -1);
+        boolean any = false;
+        for (int i = 0; i < lines.length; i++) {
+            String s = lines[i].trim();
+            if (!s.startsWith("- [ ]") && !s.startsWith("- [x]")) continue;
+            any = true;
+            final int idx = i;
+            boolean done = s.startsWith("- [x]");
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(glass(done ? 0x664A6B5E : 0x80FFFFFF, 22));
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            IconView c = new IconView(this, done ? "checkcircle" : "circle",
+                    done ? Color.WHITE : INK_SOFT);
+            row.addView(c, lp(dp(24), dp(24)));
+            TextView lt = text(s.substring(5).trim(), 16, done ? Color.WHITE : INK, false);
+            row.addView(lt, lpM(0, -2, 10, 0, 0, 0));
+            ((LinearLayout.LayoutParams) lt.getLayoutParams()).weight = 1;
+            row.setOnClickListener(v -> toggleChecklistLine(idx));
+            checklistBox.addView(row, lpM(-1, -2, 0, 0, 0, 8));
+        }
+        checklistBox.setVisibility(any ? View.VISIBLE : View.GONE);
+    }
+
+    void toggleChecklistLine(int idx) {
+        String[] lines = bodyEt.getText().toString().split("\n", -1);
+        if (idx >= lines.length) return;
+        String s = lines[idx];
+        if (s.contains("- [ ]")) lines[idx] = s.replace("- [ ]", "- [x]");
+        else if (s.contains("- [x]")) lines[idx] = s.replace("- [x]", "- [ ]");
+        int sel = bodyEt.getSelectionStart();
+        bodyEt.setText(String.join("\n", lines));
+        bodyEt.setSelection(Math.min(sel, bodyEt.length()));
+    }
+
+    void insertChecklist() {
+        int pos = Math.max(0, bodyEt.getSelectionStart());
+        String cur = bodyEt.getText().toString();
+        String insert = (pos > 0 && cur.charAt(pos - 1) != '\n' ? "\n" : "") + "- [ ] ";
+        bodyEt.getText().insert(pos, insert);
+        bodyEt.requestFocus();
+    }
+
+    /** Save current editor content; creates the note on first save. Returns true if saved. */
+    boolean saveEditor() {
+        if (titleEt == null || bodyEt == null) return false;
+        String title = titleEt.getText().toString().trim();
+        String body = bodyEt.getText().toString().trim();
+        if (editing == null) {
+            if (title.isEmpty() && body.isEmpty()) return false;
+            editing = new Store.Note();
+            editing.title = title; editing.body = body;
+            store.insert(editing);
+            return true;
+        }
+        editing.title = title; editing.body = body;
+        store.update(editing);
+        return true;
+    }
+
+    @Override public void onBackPressed() {
+        if (recording) { stopVoiceTyping(); return; }
+        if (editing != null || titleEt != null && root.getChildCount() > 1
+                && bodyEt != null && bodyEt.isShown()) {
+            saveEditor();
+            titleEt = null; bodyEt = null;
+            showHome();
+        } else super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------ photo
+    void pickGallery() {
+        Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+        i.setType("image/*");
+        startActivityForResult(i, REQ_GALLERY);
+    }
+
+    void pickCamera() {
+        startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), REQ_CAMERA);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null) return;
         try {
-            if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, n.reminder, pi);
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, n.reminder, pi);
-            }
-        } catch (SecurityException e) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, n.reminder, pi);
-        }
-    }
-
-    private void exportBackup() {
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .setType("text/plain")
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .putExtra(Intent.EXTRA_TITLE, "shahin-notes-backup.txt");
-        startActivityForResult(i, REQ_EXPORT);
-    }
-
-    private String backupText() {
-        StringBuilder sb = new StringBuilder("Shahin Notes backup — ")
-                .append(new Date()).append("\n\n");
-        for (int state = 0; state <= 1; state++) {
-            for (Store.Note n : store.notes(state, null)) {
-                sb.append("==============================\n")
-                        .append(n.title).append("\n")
-                        .append("Category: ").append(n.category)
-                        .append(" | Tags: ").append(n.tags)
-                        .append(state == 1 ? " | Archived" : "").append("\n\n")
-                        .append(n.body).append("\n\n");
-            }
-        }
-        return sb.toString();
-    }
-
-    // ------------------------------------------------------------- results
-    @Override protected void onActivityResult(int req, int result, Intent data) {
-        super.onActivityResult(req, result, data);
-        if (result != RESULT_OK || data == null) return;
-        try {
-            if (req == REQ_IMAGE && data.getData() != null) {
-                Uri uri = data.getData();
-                try (InputStream in = getContentResolver().openInputStream(uri)) {
-                    File f = copyToAppStorage(in, "img_", ".jpg");
-                    if (editing == null) editing = new Store.Note();
-                    editing.imagePath = f.getAbsolutePath();
-                    if (editing.id == 0) store.insert(editing); else store.update(editing);
-                    toast("📷 Photo যোগ হয়েছে");
-                    openEditor(editing);
+            Bitmap bm = null;
+            if (req == REQ_GALLERY && data.getData() != null) {
+                try (InputStream in = getContentResolver().openInputStream(data.getData())) {
+                    bm = BitmapFactory.decodeStream(in);
                 }
             } else if (req == REQ_CAMERA && data.getExtras() != null) {
-                Bitmap bmp = (Bitmap) data.getExtras().get("data");
-                if (bmp != null) {
-                    File dir = new File(getFilesDir(), "images");
-                    dir.mkdirs();
-                    File f = new File(dir, "cam_" + System.currentTimeMillis() + ".jpg");
-                    try (OutputStream os = new FileOutputStream(f)) {
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 90, os);
-                    }
-                    if (editing == null) editing = new Store.Note();
-                    editing.imagePath = f.getAbsolutePath();
-                    if (editing.id == 0) store.insert(editing); else store.update(editing);
-                    toast("📷 Photo যোগ হয়েছে");
-                    openEditor(editing);
-                }
-            } else if (req == REQ_EXPORT && data.getData() != null) {
-                try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
-                    os.write(backupText().getBytes(StandardCharsets.UTF_8));
-                }
-                toast("💾 Backup save হয়েছে");
+                bm = (Bitmap) data.getExtras().get("data");
             }
+            if (bm == null) { toast("Photo load holo na"); return; }
+            // downscale to keep storage light
+            int max = 1280;
+            if (bm.getWidth() > max || bm.getHeight() > max) {
+                float scale = (float) max / Math.max(bm.getWidth(), bm.getHeight());
+                bm = Bitmap.createScaledBitmap(bm,
+                        Math.round(bm.getWidth() * scale), Math.round(bm.getHeight() * scale), true);
+            }
+            File dir = new File(getFilesDir(), "photos");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, "photo_" + System.currentTimeMillis() + ".jpg");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                bm.compress(Bitmap.CompressFormat.JPEG, 88, out);
+            }
+            saveEditor();
+            if (editing == null) { editing = new Store.Note(); store.insert(editing); }
+            editing.imagePath = f.getAbsolutePath();
+            store.update(editing);
+            if (photoView != null) {
+                photoView.setImageBitmap(bm);
+                photoView.setVisibility(View.VISIBLE);
+            }
+            toast("Photo added");
         } catch (Exception e) {
-            toast("সমস্যা হয়েছে: " + e.getMessage());
+            toast("Photo add kora gelo na");
         }
+    }
+
+    // ------------------------------------------------------------ AI voice typing
+    void startVoiceTyping() {
+        if (recording) return;
+        if (!Gemini.hasKey(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("AI Voice Typing")
+                    .setMessage("Lomba note voice diye likhte age Settings-e apnar Gemini API key bosan. Key shudhu apnar phone-ei thakbe.")
+                    .setPositiveButton("Settings", (d, w) -> { saveEditor(); showSettings(); })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        segments.clear();
+        try {
+            startSegment();
+        } catch (Exception e) {
+            toast("Recording shuru holo na");
+            return;
+        }
+        recording = true;
+        recordStart = System.currentTimeMillis();
+        showVoiceOverlay();
+        ui.postDelayed(voiceTick, 500);
+    }
+
+    void startSegment() throws Exception {
+        File dir = new File(getCacheDir(), "voice");
+        if (!dir.exists()) dir.mkdirs();
+        currentSegment = new File(dir, "seg_" + System.currentTimeMillis() + ".m4a");
+        recorder = new MediaRecorder();
+        recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        recorder.setAudioSamplingRate(16000);
+        recorder.setAudioEncodingBitRate(64000);
+        recorder.setOutputFile(currentSegment.getAbsolutePath());
+        recorder.prepare();
+        recorder.start();
+        segmentStart = System.currentTimeMillis();
+    }
+
+    void finishSegment() {
+        if (recorder != null) {
+            try { recorder.stop(); } catch (Exception ignored) {}
+            try { recorder.release(); } catch (Exception ignored) {}
+            recorder = null;
+        }
+        if (currentSegment != null && currentSegment.length() > 0) segments.add(currentSegment);
+        currentSegment = null;
+    }
+
+    final Runnable voiceTick = new Runnable() {
+        @Override public void run() {
+            if (!recording) return;
+            long elapsed = System.currentTimeMillis() - recordStart;
+            if (voiceTimer != null) {
+                voiceTimer.setText(String.format(Locale.US, "%02d:%02d",
+                        elapsed / 60000, (elapsed / 1000) % 60));
+            }
+            // rotate segment so very long dictation keeps working
+            if (System.currentTimeMillis() - segmentStart >= SEGMENT_MS) {
+                finishSegment();
+                try { startSegment(); } catch (Exception e) { stopVoiceTyping(); return; }
+            }
+            ui.postDelayed(this, 500);
+        }
+    };
+
+    void showVoiceOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xB3173B2E);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setBackground(glass(0xE6FFFFFF, 32));
+        box.setPadding(dp(28), dp(28), dp(28), dp(28));
+        IconView mic = new IconView(this, "mic", TEAL);
+        box.addView(mic, lp(dp(64), dp(64)));
+        box.addView(text("Bolun… lomba note-o hobe", 18, INK, true), lpM(-2, -2, 0, 14, 0, 0));
+        voiceTimer = text("00:00", 34, INK, true);
+        box.addView(voiceTimer, lpM(-2, -2, 0, 6, 0, 4));
+        box.addView(text("Shesh hole Stop chap din, AI sundor Bangla lekha baniye note-e bosiye dibe.",
+                14, INK_SOFT, false), lpM(-2, -2, 0, 0, 0, 18));
+        TextView stop = text("■  Stop", 18, Color.WHITE, true);
+        stop.setGravity(Gravity.CENTER);
+        stop.setBackground(glass(0xFFD64545, 28));
+        stop.setPadding(dp(44), dp(15), dp(44), dp(15));
+        stop.setOnClickListener(v -> stopVoiceTyping());
+        box.addView(stop);
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2);
+        bp.gravity = Gravity.CENTER;
+        bp.setMargins(dp(28), 0, dp(28), 0);
+        overlay.addView(box, bp);
+        overlay.setTag("voice_overlay");
+        root.addView(overlay, match());
+    }
+
+    void hideVoiceOverlay() {
+        for (int i = root.getChildCount() - 1; i >= 0; i--) {
+            if ("voice_overlay".equals(root.getChildAt(i).getTag())) root.removeViewAt(i);
+        }
+        voiceTimer = null;
+    }
+
+    void stopVoiceTyping() {
+        if (!recording) return;
+        recording = false;
+        ui.removeCallbacks(voiceTick);
+        finishSegment();
+        hideVoiceOverlay();
+        if (segments.isEmpty()) { toast("Kichu record holo na"); return; }
+        toast("AI lekha banacche… ektu opekkha korun");
+        final List<File> toTranscribe = new ArrayList<>(segments);
+        segments.clear();
+        new Thread(() -> {
+            StringBuilder result = new StringBuilder();
+            String error = null;
+            for (File f : toTranscribe) {
+                try {
+                    String part = Gemini.generateAudio(this, f, Gemini.PROMPT_BANGLA, "audio/mp4");
+                    if (part != null && !part.trim().isEmpty()) {
+                        if (result.length() > 0) result.append("\n\n");
+                        result.append(part.trim());
+                    }
+                } catch (Exception e) {
+                    error = e.getMessage();
+                    break;
+                } finally {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+            final String text = result.toString();
+            final String err = error;
+            ui.post(() -> {
+                if (!text.isEmpty() && bodyEt != null) {
+                    String cur = bodyEt.getText().toString().trim();
+                    bodyEt.setText(cur.isEmpty() ? text : cur + "\n\n" + text);
+                    bodyEt.setSelection(bodyEt.length());
+                    saveEditor();
+                    toast("Voice note lekha hoye geche ✓");
+                } else if (err != null) {
+                    toast(err);
+                } else {
+                    toast("Kotha bujha gelo na, abar try korun");
+                }
+            });
+        }).start();
     }
 
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
-        if (req == REQ_RECORD && grants.length > 0
-                && grants[0] == PackageManager.PERMISSION_GRANTED) {
-            startRecording();
-        } else if (req == REQ_RECORD) {
-            toast("Microphone permission না দিলে voice note হবে না");
+        if (req == REQ_MIC && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+            startVoiceTyping();
+        } else if (req == REQ_MIC) {
+            toast("Mic permission lagbe voice typing-er jonno");
+        }
+    }
+
+    // ------------------------------------------------------------ settings + trash
+    void showSettings() {
+        FrameLayout screen = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(18), dp(20), dp(20));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(iconBtn("back", INK, 0x66FFFFFF, 52, v -> showHome()));
+        head.addView(text("Settings", 28, INK, true), lpM(-2, -2, 16, 0, 0, 0));
+        col.addView(head);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(glass(0xB3FFFFFF, 28));
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
+        card.addView(text("AI Voice Typing", 19, INK, true));
+        card.addView(text("Lomba note voice diye likhte apnar Gemini API key bosan. "
+                + "Key encrypted hoye shudhu ei phone-ei thakbe.", 14, INK_SOFT, false),
+                lpM(-1, -2, 0, 6, 0, 14));
+
+        EditText keyEt = new EditText(this);
+        keyEt.setHint(Gemini.hasKey(this) ? "Key saved ✓ (notun key dile bodle jabe)" : "Gemini API key");
+        keyEt.setHintTextColor(INK_SOFT);
+        keyEt.setTextColor(INK);
+        keyEt.setTextSize(15);
+        keyEt.setSingleLine(true);
+        keyEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyEt.setBackground(glass(0x80FFFFFF, 18));
+        keyEt.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.addView(keyEt);
+
+        EditText modelEt = new EditText(this);
+        modelEt.setText(Gemini.model(this));
+        modelEt.setHint("Model");
+        modelEt.setHintTextColor(INK_SOFT);
+        modelEt.setTextColor(INK);
+        modelEt.setTextSize(15);
+        modelEt.setSingleLine(true);
+        modelEt.setBackground(glass(0x80FFFFFF, 18));
+        modelEt.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.addView(modelEt, lpM(-1, -2, 0, 12, 0, 14));
+
+        TextView status = text("", 14, TEAL, false);
+        LinearLayout btnRow = new LinearLayout(this);
+        TextView save = text("Save", 16, INK, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(glass(YELLOW, 24));
+        save.setPadding(dp(30), dp(13), dp(30), dp(13));
+        save.setOnClickListener(v -> {
+            try {
+                String k = keyEt.getText().toString().trim();
+                if (!k.isEmpty()) Gemini.saveKey(this, k);
+                Gemini.saveModel(this, modelEt.getText().toString());
+                modelEt.setText(Gemini.model(this));
+                keyEt.setText("");
+                keyEt.setHint("Key saved ✓ (notun key dile bodle jabe)");
+                status.setText("Saved ✓");
+            } catch (Exception e) {
+                status.setText("Save holo na: " + e.getMessage());
+            }
+        });
+        TextView test = text("Key test", 16, INK, true);
+        test.setGravity(Gravity.CENTER);
+        test.setBackground(glass(0x80FFFFFF, 24));
+        test.setPadding(dp(30), dp(13), dp(30), dp(13));
+        test.setOnClickListener(v -> {
+            status.setText("Testing…");
+            new Thread(() -> {
+                try {
+                    Gemini.testKey(this);
+                    ui.post(() -> status.setText("✓ Gemini key kaj korche (Model: "
+                            + Gemini.model(this) + ")"));
+                } catch (Exception e) {
+                    ui.post(() -> status.setText("✗ " + e.getMessage()));
+                }
+            }).start();
+        });
+        btnRow.addView(save);
+        btnRow.addView(test, lpM(-2, -2, 12, 0, 0, 0));
+        card.addView(btnRow);
+        card.addView(status, lpM(-1, -2, 0, 12, 0, 0));
+        col.addView(card, lpM(-1, -2, 0, 22, 0, 0));
+
+        // trash row
+        LinearLayout trashRow = new LinearLayout(this);
+        trashRow.setGravity(Gravity.CENTER_VERTICAL);
+        trashRow.setBackground(glass(0xB3FFFFFF, 28));
+        trashRow.setPadding(dp(20), dp(18), dp(20), dp(18));
+        IconView ti = new IconView(this, "trash", INK);
+        trashRow.addView(ti, lp(dp(26), dp(26)));
+        trashRow.addView(text("Trash", 17, INK, true), lpM(0, -2, 14, 0, 0, 0));
+        ((LinearLayout.LayoutParams) trashRow.getChildAt(1).getLayoutParams()).weight = 1;
+        trashRow.addView(text(store.notes(true).size() + " notes", 14, INK_SOFT, false));
+        trashRow.setOnClickListener(v -> showTrash());
+        col.addView(trashRow, lpM(-1, -2, 0, 16, 0, 0));
+
+        col.addView(text("Shahin Notepad v2.0\nMint Liquid Glass • AI voice typing",
+                13, INK_SOFT, false), lpM(-2, -2, 4, 24, 0, 0));
+        screen.addView(col, match());
+        setScreen(screen);
+    }
+
+    void showTrash() {
+        FrameLayout screen = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(18), dp(20), 0);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(iconBtn("back", INK, 0x66FFFFFF, 52, v -> showSettings()));
+        head.addView(text("Trash", 28, INK, true), lpM(-2, -2, 16, 0, 0, 0));
+        col.addView(head);
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(18), 0, dp(30));
+        List<Store.Note> trashed = store.notes(true);
+        if (trashed.isEmpty()) {
+            list.addView(text("Trash khali.", 16, INK_SOFT, false));
+        }
+        for (Store.Note n : trashed) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(glass(0xB3FFFFFF, 24));
+            row.setPadding(dp(18), dp(16), dp(14), dp(16));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(text(n.title.isEmpty() ? "Untitled" : n.title, 17, INK, true));
+            texts.addView(text(dateStr(n.edited), 12.5f, INK_SOFT, false));
+            row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(iconBtn("restore", TEAL, 0x80FFFFFF, 48, v -> {
+                n.trashed = false; store.update(n); toast("Restored"); showTrash();
+            }));
+            row.addView(iconBtn("trash", 0xFFD64545, 0x80FFFFFF, 48, v ->
+                    new AlertDialog.Builder(this)
+                            .setTitle("Delete forever?")
+                            .setMessage("Ei note ar ferot asbe na.")
+                            .setPositiveButton("Delete", (d, w) -> {
+                                store.deleteForever(n.id); showTrash();
+                            })
+                            .setNegativeButton("Cancel", null).show()));
+            ((LinearLayout.LayoutParams) row.getChildAt(2).getLayoutParams()).setMargins(dp(8), 0, 0, 0);
+            list.addView(row, lpM(-1, -2, 0, 0, 0, 12));
+        }
+        sv.addView(list);
+        col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.addView(col, match());
+        setScreen(screen);
+    }
+
+    // ------------------------------------------------------------ drawn icons
+    /** Clean vector-style icons drawn on canvas — no emoji clutter. */
+    static final class IconView extends View {
+        private final String type;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        IconView(android.content.Context c, String type, int color) {
+            super(c);
+            this.type = type;
+            p.setColor(color);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+        }
+        @Override protected void onDraw(Canvas cv) {
+            float w = getWidth(), h = getHeight();
+            float cx = w / 2f, cy = h / 2f, u = Math.min(w, h) / 24f;
+            p.setStrokeWidth(2.1f * u);
+            switch (type) {
+                case "sunburst": {
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(2.6f * u);
+                    for (int i = 0; i < 12; i++) {
+                        double a = i * Math.PI / 6;
+                        cv.drawLine(cx + (float) Math.cos(a) * 3.5f * u,
+                                cy + (float) Math.sin(a) * 3.5f * u,
+                                cx + (float) Math.cos(a) * 10.5f * u,
+                                cy + (float) Math.sin(a) * 10.5f * u, p);
+                    }
+                    break;
+                }
+                case "plus":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawLine(cx - 7 * u, cy, cx + 7 * u, cy, p);
+                    cv.drawLine(cx, cy - 7 * u, cx, cy + 7 * u, p);
+                    break;
+                case "mic": {
+                    p.setStyle(Paint.Style.FILL);
+                    cv.drawRoundRect(new RectF(cx - 3.4f * u, cy - 9 * u, cx + 3.4f * u, cy + 3 * u),
+                            3.4f * u, 3.4f * u, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    Path arc = new Path();
+                    arc.arcTo(new RectF(cx - 7 * u, cy - 4 * u, cx + 7 * u, cy + 7 * u), 0, 180);
+                    cv.drawPath(arc, p);
+                    cv.drawLine(cx, cy + 7 * u, cx, cy + 10.5f * u, p);
+                    break;
+                }
+                case "search":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawCircle(cx - 2 * u, cy - 2 * u, 6.5f * u, p);
+                    cv.drawLine(cx + 3 * u, cy + 3 * u, cx + 8.5f * u, cy + 8.5f * u, p);
+                    break;
+                case "grid": {
+                    p.setStyle(Paint.Style.FILL);
+                    float r = 2.1f * u, o = 5.2f * u;
+                    cv.drawCircle(cx - o, cy - o, r, p);
+                    cv.drawCircle(cx + o, cy - o, r, p);
+                    cv.drawCircle(cx - o, cy + o, r, p);
+                    cv.drawCircle(cx + o, cy + o, r, p);
+                    break;
+                }
+                case "dots": {
+                    p.setStyle(Paint.Style.FILL);
+                    float r = 1.9f * u;
+                    cv.drawCircle(cx - 6 * u, cy, r, p);
+                    cv.drawCircle(cx, cy, r, p);
+                    cv.drawCircle(cx + 6 * u, cy, r, p);
+                    break;
+                }
+                case "back":
+                    p.setStyle(Paint.Style.STROKE);
+                    Path b = new Path();
+                    b.moveTo(cx + 4 * u, cy - 8 * u);
+                    b.lineTo(cx - 5 * u, cy);
+                    b.lineTo(cx + 4 * u, cy + 8 * u);
+                    cv.drawPath(b, p);
+                    break;
+                case "pin": {
+                    p.setStyle(Paint.Style.FILL);
+                    Path pin = new Path();
+                    pin.moveTo(cx - 6 * u, cy - 8 * u);
+                    pin.lineTo(cx + 6 * u, cy - 8 * u);
+                    pin.lineTo(cx + 3.5f * u, cy + 1 * u);
+                    pin.lineTo(cx + 1.2f * u, cy + 1 * u);
+                    pin.lineTo(cx + 1.2f * u, cy + 9 * u);
+                    pin.lineTo(cx - 1.2f * u, cy + 9 * u);
+                    pin.lineTo(cx - 1.2f * u, cy + 1 * u);
+                    pin.lineTo(cx - 3.5f * u, cy + 1 * u);
+                    pin.close();
+                    cv.drawPath(pin, p);
+                    break;
+                }
+                case "star": {
+                    p.setStyle(Paint.Style.FILL);
+                    Path s = new Path();
+                    for (int i = 0; i < 10; i++) {
+                        double a = -Math.PI / 2 + i * Math.PI / 5;
+                        float rad = (i % 2 == 0 ? 9.5f : 4.2f) * u;
+                        float x = cx + (float) Math.cos(a) * rad;
+                        float y = cy + (float) Math.sin(a) * rad;
+                        if (i == 0) s.moveTo(x, y); else s.lineTo(x, y);
+                    }
+                    s.close();
+                    cv.drawPath(s, p);
+                    break;
+                }
+                case "trash":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawLine(cx - 8 * u, cy - 6 * u, cx + 8 * u, cy - 6 * u, p);
+                    cv.drawLine(cx - 3 * u, cy - 9 * u, cx + 3 * u, cy - 9 * u, p);
+                    Path bin = new Path();
+                    bin.moveTo(cx - 6 * u, cy - 6 * u);
+                    bin.lineTo(cx - 5 * u, cy + 9 * u);
+                    bin.lineTo(cx + 5 * u, cy + 9 * u);
+                    bin.lineTo(cx + 6 * u, cy - 6 * u);
+                    cv.drawPath(bin, p);
+                    cv.drawLine(cx, cy - 2 * u, cx, cy + 5 * u, p);
+                    break;
+                case "restore":
+                    p.setStyle(Paint.Style.STROKE);
+                    Path r = new Path();
+                    r.arcTo(new RectF(cx - 8 * u, cy - 8 * u, cx + 8 * u, cy + 8 * u), -60, 300);
+                    cv.drawPath(r, p);
+                    Path ah = new Path();
+                    ah.moveTo(cx + 8.5f * u, cy - 8.5f * u);
+                    ah.lineTo(cx + 3.5f * u, cy - 8 * u);
+                    ah.moveTo(cx + 8.5f * u, cy - 8.5f * u);
+                    ah.lineTo(cx + 8 * u, cy - 3.5f * u);
+                    cv.drawPath(ah, p);
+                    break;
+                case "camera":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawRoundRect(new RectF(cx - 9.5f * u, cy - 6.5f * u, cx + 9.5f * u, cy + 8 * u),
+                            3 * u, 3 * u, p);
+                    cv.drawCircle(cx, cy + 0.5f * u, 3.6f * u, p);
+                    cv.drawLine(cx - 4 * u, cy - 6.5f * u, cx - 2.5f * u, cy - 9.5f * u, p);
+                    cv.drawLine(cx - 2.5f * u, cy - 9.5f * u, cx + 2.5f * u, cy - 9.5f * u, p);
+                    cv.drawLine(cx + 2.5f * u, cy - 9.5f * u, cx + 4 * u, cy - 6.5f * u, p);
+                    break;
+                case "image":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawRoundRect(new RectF(cx - 9 * u, cy - 8 * u, cx + 9 * u, cy + 8 * u),
+                            3 * u, 3 * u, p);
+                    p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle(cx - 4 * u, cy - 3.5f * u, 1.8f * u, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    Path m = new Path();
+                    m.moveTo(cx - 9 * u, cy + 6 * u);
+                    m.lineTo(cx - 2.5f * u, cy - 0.5f * u);
+                    m.lineTo(cx + 2 * u, cy + 3.5f * u);
+                    m.lineTo(cx + 5 * u, cy + 0.5f * u);
+                    m.lineTo(cx + 9 * u, cy + 5 * u);
+                    cv.drawPath(m, p);
+                    break;
+                case "list":
+                    p.setStyle(Paint.Style.STROKE);
+                    for (int i = -1; i <= 1; i++) {
+                        float y = cy + i * 6.5f * u;
+                        cv.drawCircle(cx - 7 * u, y, 2.6f * u, p);
+                        cv.drawLine(cx - 1.5f * u, y, cx + 8.5f * u, y, p);
+                    }
+                    break;
+                case "sparkle": {
+                    p.setStyle(Paint.Style.FILL);
+                    Path s = new Path();
+                    s.moveTo(cx, cy - 10 * u);
+                    s.quadTo(cx + 1.8f * u, cy - 1.8f * u, cx + 10 * u, cy);
+                    s.quadTo(cx + 1.8f * u, cy + 1.8f * u, cx, cy + 10 * u);
+                    s.quadTo(cx - 1.8f * u, cy + 1.8f * u, cx - 10 * u, cy);
+                    s.quadTo(cx - 1.8f * u, cy - 1.8f * u, cx, cy - 10 * u);
+                    s.close();
+                    cv.drawPath(s, p);
+                    break;
+                }
+                case "circle":
+                    p.setStyle(Paint.Style.STROKE);
+                    cv.drawCircle(cx, cy, 8 * u, p);
+                    break;
+                case "checkcircle": {
+                    p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle(cx, cy, 9 * u, p);
+                    int saved = p.getColor();
+                    p.setColor(Color.WHITE);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(2.4f * u);
+                    Path ck = new Path();
+                    ck.moveTo(cx - 4.5f * u, cy + 0.5f * u);
+                    ck.lineTo(cx - 1.2f * u, cy + 4 * u);
+                    ck.lineTo(cx + 5 * u, cy - 4.5f * u);
+                    cv.drawPath(ck, p);
+                    p.setColor(saved);
+                    break;
+                }
+                default:
+                    p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle(cx, cy, 4 * u, p);
+            }
+        }
+    }
+
+    /** Mint gradient background with soft light blobs, like Design 1. */
+    static final class BgView extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        BgView(android.content.Context c) { super(c); }
+        @Override protected void onDraw(Canvas cv) {
+            float w = getWidth(), h = getHeight();
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, 0, w * 0.4f, h,
+                    new int[]{0xFFD8F0E0, 0xFFB9DFC9, 0xFF9CCDB2},
+                    null, Shader.TileMode.CLAMP));
+            cv.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            p.setColor(0x40FFFFFF);
+            cv.drawCircle(w * 0.88f, h * 0.10f, w * 0.42f, p);
+            p.setColor(0x2EFFFFFF);
+            cv.drawCircle(w * 0.05f, h * 0.55f, w * 0.36f, p);
+            p.setColor(0x26FFE873);
+            cv.drawCircle(w * 0.85f, h * 0.92f, w * 0.34f, p);
         }
     }
 }

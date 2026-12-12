@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual build pipeline for Shahin Notes: aapt2 + javac + d8 + zipalign + apksigner.
+# Manual build pipeline for Shahin Notepad: aapt2 + javac + d8 + zipalign + apksigner.
 # No Gradle, Kotlin or AndroidX required.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -42,7 +42,7 @@ echo "==> Linking APK"
   -A assets \
   --java build/gen \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 1 --version-name 1.0 \
+  --version-code 2 --version-name 2.0 \
   build/compiled.zip
 
 echo "==> Compiling Java"
@@ -71,12 +71,12 @@ fi
 
 echo "==> Signing (debug)"
 "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
-  --out ShahinNotepad-v1.apk build/aligned.apk
+  --out ShahinNotepad-v2.apk build/aligned.apk
 
 echo "==> Verifying"
-"$ZIPALIGN" -c 4 ShahinNotepad-v1.apk && echo "zipalign: OK"
-"$APKSIGNER" verify --verbose ShahinNotepad-v1.apk
-"$BUILD_TOOLS/aapt" dump badging ShahinNotepad-v1.apk | head -5
-ls -lh ShahinNotepad-v1.apk
-sha256sum ShahinNotepad-v1.apk
-echo "Done: $(pwd)/ShahinNotepad-v1.apk"
+"$ZIPALIGN" -c 4 ShahinNotepad-v2.apk && echo "zipalign: OK"
+"$APKSIGNER" verify --verbose ShahinNotepad-v2.apk
+"$BUILD_TOOLS/aapt" dump badging ShahinNotepad-v2.apk | head -5
+ls -lh ShahinNotepad-v2.apk
+sha256sum ShahinNotepad-v2.apk
+echo "Done: $(pwd)/ShahinNotepad-v2.apk"

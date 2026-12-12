@@ -147,11 +147,6 @@ public final class Gemini {
             + "নাম ও English শব্দ যেভাবে বলা হয়েছে সেভাবেই রাখো। সংক্ষেপ করো না, কিছু বাদ দিও না, "
             + "নিজের কোনো মন্তব্য যোগ করো না। শুধু চূড়ান্ত বাংলা লেখাটাই দাও।";
 
-    public static final String PROMPT_TRANSLATE =
-            "Listen to this Bangla speech and output only a complete, natural English translation "
-            + "of everything said, with proper punctuation and paragraph breaks where natural. "
-            + "Do not summarise, do not shorten, do not add explanations or notes. "
-            + "Keep names as spoken. Output only the English text.";
 
     // ---------------------------------------------------------------- calls
     /** Tiny request used by the settings "test key" button. */
@@ -159,9 +154,6 @@ public final class Gemini {
         return generate(c, "Reply with exactly: OK", null);
     }
 
-    public static String generateText(Context c, String prompt) throws GeminiException {
-        return generate(c, prompt, null);
-    }
 
     public static String generateAudio(Context c, File wav, String prompt)
             throws GeminiException {
