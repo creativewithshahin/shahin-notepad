@@ -1,3 +1,10 @@
+# Shahin Notepad — Mint Liquid Glass Android Notes App
+
+> Clean Android notepad with Bangla AI voice typing by ShaHin RaHman.
+> 🌐 Website: https://creativewithshahin.onrender.com · 👤 ShaHin RaHman (@creativewithshahin) · #creativewithshahin #BYDShahin
+
+---
+
 # Shahin Notepad 🌿
 
 A clean, simple notepad for Android with a **Mint Liquid Glass** design —
@@ -65,3 +72,8 @@ This produces `ShahinNotepad-v2.apk` (debug-signed, sideload install).
 - Package: `com.shahin.notepad`
 - Version 2.0 installs over 1.0 and keeps your existing notes.
 - No cloud sync, no account, no tracking.
+
+
+---
+
+Made with ❤️ by **ShaHin RaHman** · [creativewithshahin.onrender.com](https://creativewithshahin.onrender.com) · [GitHub @creativewithshahin](https://github.com/creativewithshahin) · #creativewithshahin #BYDShahin
